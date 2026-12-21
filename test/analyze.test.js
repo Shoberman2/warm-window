@@ -107,7 +107,10 @@ test('CLI scan works end to end on a folder', () => {
   const text = execFileSync(process.execPath, [bin, 'scan', '--dir', dir], { env: { ...process.env, NO_COLOR: '1' } }).toString();
   assert.match(text, /Idle tax/);
   const receipt = execFileSync(process.execPath, [bin, 'scan', '--dir', dir, '--receipt']).toString();
-  assert.match(receipt, /npx warm-window scan/);
+  assert.ok(receipt.includes('npx github:Shoberman2/warm-window scan'));
+  const help = execFileSync(process.execPath, [bin, '--help'], { encoding: 'utf8' });
+  assert.ok(help.includes('npx github:Shoberman2/warm-window record'));
+  assert.doesNotMatch(help, /npx warm-window/);
   const { streams } = loadStreams(dir);
   assert.equal(streams.length, 2);
 });

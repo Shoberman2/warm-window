@@ -3,7 +3,7 @@
 **Find out what it costs when any AI model "forgets" a long conversation during a break. It works across models and tools, not just Claude Code: OpenAI, Claude, DeepSeek, Qwen, Llama and more, hosted or running on your own computer.**
 
 ```
-npx warm-window scan
+npx github:Shoberman2/warm-window scan
 ```
 
 `warm-window` is a free, open-source command-line tool. It shows you your **idle tax**: the extra money, plan usage or waiting time spent re-loading long conversations after they sat idle.
@@ -17,10 +17,10 @@ npx warm-window scan
 The recorder covers open models such as Qwen, Llama, DeepSeek, Kimi, GLM and Mistral, through llama.cpp, Ollama, vLLM, OpenRouter and most other servers.
 
 - **Private:** the analysis runs entirely on your machine. It keeps only token counts and timing, never your messages or code. The recorder forwards your calls to the server you choose and nowhere else. warm-window saves those numbers and project folder paths in `~/.cache/warm-window` so repeat scans are instant (`--no-cache` skips this).
-- **Fast:** about 2 seconds for 4 GB of logs, under 0.1 seconds on repeat scans.
-- **Zero setup:** no account, no API key, no dependencies. Needs Node.js 18 or newer.
+- **Scan speed** — About 2 seconds for 4 GB of logs and under 0.1 seconds on repeat scans. These timings exclude fetching and starting the CLI through npx.
+- **Requirements** — Node.js 18 or newer. The GitHub command above also needs npm, Git on PATH and network access. The analyzer has no runtime dependencies and requires no account or API key.
 
-> Not on npm yet? Run it straight from GitHub: `npx github:Shoberman2/warm-window scan`
+For offline use, [get a local checkout](#contributing) and run `node bin/warm-window.js scan` from its root. Help and receipts show the GitHub command. Substitute `node bin/warm-window.js` for `npx github:Shoberman2/warm-window` when working offline.
 
 ---
 
@@ -159,10 +159,10 @@ A Codex cold return is a gap over 5 minutes where the cached tokens fell below h
 warm-window isn't tied to one provider. It works with open models such as Qwen, Llama, DeepSeek, Kimi, GLM and Mistral, on your own machine or a hosted service, and with any other model behind an OpenAI, Anthropic or Ollama style API. Tools that run these models don't share a log format, so warm-window includes a small recorder that sits between your tool and the model server:
 
 ```bash
-npx warm-window record --target http://127.0.0.1:8080
+npx github:Shoberman2/warm-window record --target http://127.0.0.1:8080
 ```
 
-Then point your tool at `http://127.0.0.1:8788` (keep any path such as `/v1`) and use it normally. Run `npx warm-window scan` whenever you want the report.
+Then point your tool at `http://127.0.0.1:8788` (keep any path such as `/v1`) and use it normally. Run `npx github:Shoberman2/warm-window scan` whenever you want the report.
 
 | Running on | `--target` |
 |---|---|
@@ -179,7 +179,7 @@ Then point your tool at `http://127.0.0.1:8788` (keep any path such as `/v1`) an
 **Prices.** warm-window doesn't guess what a host charges for an open model. It uses the cost the server reports if there is one (OpenRouter can include this). Otherwise pass yours in dollars per 1M tokens:
 
 ```bash
-npx warm-window scan --agent open --price 0.14,0.014,0.28   # input, cached, output
+npx github:Shoberman2/warm-window scan --agent open --price 0.14,0.014,0.28   # input, cached, output
 ```
 
 **Privacy.** The recorder only listens on your own machine. It forwards each call, including your API key, to `--target` and nowhere else. It saves token counts, timing, the model name and the server's hostname to `~/.local/share/warm-window/calls.jsonl`, readable only by you. Prompts, replies and keys are never saved. To group calls into conversations, it stores a keyed hash of how each conversation starts, not the text.
@@ -201,8 +201,8 @@ Non-streaming replies from Ollama's OpenAI-style API and from vLLM don't carry w
 ## Options
 
 ```
-npx warm-window record --target <url> [--port <n>] [--log <path>]
-npx warm-window scan [options]
+npx github:Shoberman2/warm-window record --target <url> [--port <n>] [--log <path>]
+npx github:Shoberman2/warm-window scan [options]
 
   --agent <name>        claude, codex, open or all (default: all found on this machine)
   --dir <path>          Claude Code transcripts folder (default: ~/.claude/projects)
@@ -254,7 +254,7 @@ npm test                 # 43 tests, no dependencies to install
 node bin/warm-window.js scan
 ```
 
-Issues and pull requests are welcome. The most useful contribution right now is running `npx warm-window scan --receipt` and pasting the line into [issue #1](https://github.com/Shoberman2/warm-window/issues/1): it shows whether the idle tax is big for people other than the author.
+Issues and pull requests are welcome. The most useful contribution right now is running `npx github:Shoberman2/warm-window scan --receipt` and pasting the line into [issue #1](https://github.com/Shoberman2/warm-window/issues/1): it shows whether the idle tax is big for people other than the author.
 
 ## Background
 
