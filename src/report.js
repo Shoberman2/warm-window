@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 
 export const REPO = 'https://github.com/Shoberman2/warm-window';
+export const RUN = 'npx github:Shoberman2/warm-window';
 export const AUTO_POLICY_ISSUE = `${REPO}/issues/1`;
 
 const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -37,7 +38,7 @@ function bar(frac, width = 24) {
 export function receiptLine(r) {
   return `My Claude Code idle tax: ${usd(r.idle.tax)} across ${r.idle.events} cold returns (${pct(
     r.idle.shareOfCacheSpend,
-  )} of cache spend). Check yours: npx warm-window scan`;
+  )} of cache spend). Check yours: ${RUN} scan`;
 }
 
 export function renderReport(r, { showPaths = false, top = 5 } = {}) {
@@ -144,7 +145,7 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
 export function codexReceiptLine(r) {
   return `My Codex idle tax: ${usd(r.idle.tax)} across ${r.idle.events} cold returns (${pct(
     r.idle.shareOfSpend,
-  )} of spend). Check yours: npx warm-window scan`;
+  )} of spend). Check yours: ${RUN} scan`;
 }
 
 export function renderCodexReport(r, { showPaths = false, top = 5 } = {}) {
@@ -191,7 +192,7 @@ const secs = (n) => (n >= 3600 ? `${(n / 3600).toFixed(1)} h` : n >= 90 ? `${(n 
 export function openReceiptLine(r) {
   const I = r.idle;
   const cost = [I.tax > 0 && usd(I.tax), I.seconds >= 1 && `${secs(I.seconds)} of waiting`].filter(Boolean).join(' and ') || `${tok(I.tokens)} tokens redone`;
-  return `My AI model idle tax: ${cost} across ${I.events} cold return${I.events === 1 ? '' : 's'}. Check yours: npx warm-window scan`;
+  return `My AI model idle tax: ${cost} across ${I.events} cold return${I.events === 1 ? '' : 's'}. Check yours: ${RUN} scan`;
 }
 
 export function renderOpenReport(r) {

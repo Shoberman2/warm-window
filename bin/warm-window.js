@@ -6,6 +6,7 @@ import { analyzeCodex, loadCodex, DEFAULT_CODEX_DIR } from '../src/codex.js';
 import { analyzeOpen, loadCalls, parsePrice } from '../src/open.js';
 import { logPath, startRecorder } from '../src/record.js';
 import {
+  RUN,
   renderReport,
   receiptLine,
   renderCodexReport,
@@ -22,16 +23,16 @@ Reads Claude Code and Codex logs, and records any model behind an OpenAI, Anthro
 Ollama style API, hosted or local. Keeps only token counts and timing.
 
 Usage
-  npx warm-window scan [options]
-  npx warm-window record --target <url> [--port <n>]
+  ${RUN} scan [options]
+  ${RUN} record --target <url> [--port <n>]
 
 Record (for any other model or tool)
   Point your tool at the printed address. Calls go on to --target unchanged, and only
   token counts and timing are saved. Examples:
-    warm-window record --target http://127.0.0.1:8080       llama.cpp
-    warm-window record --target http://127.0.0.1:11434      Ollama
-    warm-window record --target https://api.deepseek.com    hosted API
-    warm-window record --target https://openrouter.ai/api   OpenRouter
+    ${RUN} record --target http://127.0.0.1:8080       llama.cpp
+    ${RUN} record --target http://127.0.0.1:11434      Ollama
+    ${RUN} record --target https://api.deepseek.com    hosted API
+    ${RUN} record --target https://openrouter.ai/api   OpenRouter
 
 Options
   --agent <name>        claude, codex, open or all (default: all found on this machine)
@@ -74,7 +75,7 @@ function parseArgs(argv) {
 }
 
 function die(msg) {
-  process.stderr.write(`warm-window: ${msg}\nRun "warm-window --help" for usage.\n`);
+  process.stderr.write(`warm-window: ${msg}\nRun "${RUN} --help" for usage.\n`);
   process.exit(2);
 }
 
@@ -143,7 +144,7 @@ const codex = wantCodex ? loadCodex(codexDir, { sinceMs, useCache }) : { files: 
 const openCalls = wantOpen ? loadCalls(openLog, { sinceMs }) : [];
 
 if (agent === 'open' && !openCalls.length) {
-  die(`No recorded calls in ${openLog}. Run "warm-window record --target <url>" and use your tool through it first.`);
+  die(`No recorded calls in ${openLog}. Run "${RUN} record --target <url>" and use your tool through it first.`);
 }
 if (!claude.streams.length && !codex.streams.length && !openCalls.length) {
   const files = claude.files + codex.files;
