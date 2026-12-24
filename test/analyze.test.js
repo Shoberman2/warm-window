@@ -143,6 +143,11 @@ test('a new version never borrows an older price', () => {
   for (const m of ['gpt-6.4-astra', 'gpt-6.3-astra-law', 'gpt-6.3-astra-v2', 'gpt-5.4-ultra', 'claude-opus-5-6', 'toString']) assert.equal(priceForOpenAI(m), null, m);
 });
 
+test('made-up dates and versions are not a known model', () => {
+  for (const name of ['claude-opus-5-6-20269999', 'claude-opus-5-6@20260231x', 'us.anthropic.claude-opus-4-6-v7', 'anthropic.claude-opus-4-6-v1:9']) assert.equal(priceFor(name), null, name);
+  for (const name of ['gpt-6.3-astra-2026-99-99', 'gpt-6.3-astra-1999-01-01']) assert.equal(priceForOpenAI(name), null, name);
+});
+
 test('the same model is recognised under the names other tools give it', () => {
   for (const m of ['claude-opus-4-5', 'claude-opus-4-5-20251101', 'claude-opus-4-5@20251101', 'us.anthropic.claude-opus-4-5-20251101-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-5-20251101-v1:0', 'anthropic.claude-opus-4-5', 'anthropic/claude-opus-4-5', 'claude-opus-4-5[1m]'])
     assert.equal(priceFor(m)?.model, 'claude-opus-4-5', m);
@@ -183,6 +188,41 @@ test('calls on a model without a known price are left out and named', () => {
   assert.doesNotMatch(text, /None of your long conversations went cold|NaN|Infinity/);
   const receipt = execFileSync(process.execPath, [bin, 'scan', '--dir', dir, '--receipt']).toString();
   assert.match(receipt, /no known price for claude-opus-9/);
+});
+
+test('a call on an unknown model hides neither the break around it nor the end of the session', () => {
+  const at = (t, id, model, w1h, read = 0) => line({ t: min(t), id, model, w1h, read });
+  const opus = 'claude-opus-5-6';
+  // Break, one call on a model without a price, then back on Opus: its cache died during that break.
+  const back = analyze([parseTranscript([at(0, 'a', opus, 100000), at(120, 'b', 'claude-opus-9', 100000), at(121, 'c', opus, 100000)].join('\n'))]);
+  assert.equal(back.idle.events, 1);
+  assert.equal(back.policies[0].cost, 100000 * priceFor(opus).write1h);
+  // Two hours of steady work on the other model is not a break.
+  const busy = Array.from({ length: 60 }, (_, i) => at(2 + i * 2, `x${i}`, 'claude-opus-9', 1000));
+  assert.equal(analyze([parseTranscript([at(0, 'a', opus, 100000), ...busy, at(122, 'c', opus, 100000)].join('\n'))]).idle.events, 0);
+  // A session that ends on the unknown model still costs something to compact.
+  const other = parseTranscript(at(3000, 'z', opus, 1000), '/x/other.jsonl');
+  const ended = analyze([parseTranscript([at(0, 'a', opus, 100000), at(1, 'b', 'claude-opus-9', 1000)].join('\n'), '/x/m.jsonl'), other]);
+  assert.ok(ended.policies.find((x) => x.key === 'compact').endSpend > 0);
+});
+
+test('switching models after a break is not idle tax: the new model has its own cache', () => {
+  const r = analyze([
+    parseTranscript([line({ t: min(0), id: 'a', model: 'claude-opus-5-6', w1h: 80000 }), line({ t: min(120), id: 'b', model: 'claude-haiku-5-5', w1h: 80000 })].join('\n')),
+  ]);
+  assert.equal(r.idle.events, 0);
+  assert.equal(r.gapsConsidered, 0);
+});
+
+test('a compacted return is priced as the short prompt it became', () => {
+  const haiku = 'claude-haiku-5-5';
+  // 95k before the break and about 10k new on return: over the 100k step. Compacted it is 47k, under it.
+  const r = analyze([parseTranscript([line({ t: min(0), id: 'a', model: haiku, w1h: 95000 }), line({ t: min(120), id: 'b', model: haiku, w1h: 105000 })].join('\n'))]);
+  const low = priceFor(haiku, 47000);
+  const before = 95003; // with its 3 uncached tokens
+  const compact = r.policies.find((x) => x.key === 'compact');
+  const expected = before * low.read + 10000 * low.output + (37000 + 105000 - before) * low.write1h;
+  assert.ok(Math.abs(compact.cost - compact.endSpend - expected) < 1e-9, `${compact.cost - compact.endSpend} vs ${expected}`);
 });
 
 test('CLI scan works end to end on a folder', () => {
@@ -408,6 +448,13 @@ test('codex: unknown models are reported, never guessed', () => {
   const switched = codexLines(ctx('llama-99'), rec(0, 'a', 100000, 90000), ctx('gpt-6-astra'), rec(40, 'b', 100000, 0));
   assert.equal(analyzeCodex([switched]).idle.events, 0);
   assert.equal(r.totals.spend, 0);
+});
+
+test('codex: an unknown model in between hides no break, and a switch is not one', () => {
+  const call = (t, model, input, read) => ({ t: min(t), model, input, read, uncached: input - read, write: 0, output: 10 });
+  const run = (...calls) => analyzeCodex([{ kind: 'main', project: '/p', calls }]).idle.events;
+  assert.equal(run(call(0, 'gpt-5.4', 90000, 0), call(120, 'llama-99', 90000, 0), call(121, 'gpt-5.4', 90000, 0)), 1);
+  assert.equal(run(call(0, 'gpt-5.4', 90000, 0), call(120, 'gpt-5.5', 90000, 0)), 0);
 });
 
 test('codex: the file reader skips message text and handles huge lines', () => {

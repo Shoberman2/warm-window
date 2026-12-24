@@ -83,15 +83,18 @@ export function analyzeCodex(streams, { minWrite = 20000, minGapMin = 5 } = {}) 
   const idle = { events: 0, tokens: 0, tax: 0, main: { events: 0, tax: 0 }, subagent: { events: 0, tax: 0 } };
 
   for (const s of streams) {
-    let prev = null;
+    // As in analyze.js: each model has its own cache, so compare with the last call on the same model.
+    const last = new Map(); // model -> { call, pause }
+    let lastT = null;
     let priced = false;
     for (const c of s.calls) {
+      const silence = lastT === null ? 0 : (c.t - lastT) / 60000;
+      lastT = c.t;
+      for (const x of last.values()) x.pause = Math.max(x.pause, silence);
       const p = priceForOpenAI(c.model);
       if (!p) {
-        // Start over after it, so an unpriced call can't put a cost on the next one.
         unknown.add(c.model || '(no model name)');
         totals.unpricedCalls++;
-        prev = null;
         continue;
       }
       if (!priced) totals.streams++;
@@ -102,12 +105,13 @@ export function analyzeCodex(streams, { minWrite = 20000, minGapMin = 5 } = {}) 
       totals.firstT = Math.min(totals.firstT, c.t);
       totals.lastT = Math.max(totals.lastT, c.t);
       totals.spend += c.uncached * p.input + c.read * p.read + c.write * p.write + c.output * p.output;
+      const prev = last.get(p.model);
       if (prev) {
-        const g = (c.t - prev.t) / 60000;
+        const g = prev.pause;
         // Tokens that were already in the conversation and had to be processed again.
         // New content on this turn would cost the same either way, so it isn't idle tax.
-        const redone = Math.min(c.uncached + c.write, Math.max(0, prev.input - c.read));
-        if (g > minGapMin && redone > 0 && redone >= minWrite && c.read < 0.5 * prev.input) {
+        const redone = Math.min(c.uncached + c.write, Math.max(0, prev.call.input - c.read));
+        if (g > minGapMin && redone > 0 && redone >= minWrite && c.read < 0.5 * prev.call.input) {
           const paid = c.uncached + c.write;
           const rate = paid ? (c.uncached * p.input + c.write * p.write) / paid : p.input;
           const tax = redone * (rate - p.read);
@@ -127,7 +131,7 @@ export function analyzeCodex(streams, { minWrite = 20000, minGapMin = 5 } = {}) 
           byProject.set(key, r);
         }
       }
-      prev = c;
+      last.set(p.model, { call: c, pause: 0 });
     }
   }
   return {

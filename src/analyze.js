@@ -62,21 +62,22 @@ export function analyze(streams, opts = {}) {
   const extra1h = new Map(); // per conversation: the added cost if its 5-minute writes were all 1-hour ones
 
   for (const s of streams) {
-    let ttl = 5;
-    let prev = null;
-    let priced = false;
+    // Every model has its own cache, so a call is compared with the last one on the same model.
+    // Switching models re-caches everything whether you took a break or not. That isn't idle tax.
+    const last = new Map(); // model -> { call, ttl, pause: the longest silence in the conversation since }
+    let lastT = null;
+    let end = null;
     for (const c of s.calls) {
+      const silence = lastT === null ? 0 : (c.t - lastT) / 60000;
+      lastT = c.t;
+      for (const x of last.values()) x.pause = Math.max(x.pause, silence);
       const p = priceFor(c.model, promptOf(c));
       if (!p) {
-        // Start over after it, so an unpriced call can't put a cost on the next one.
         totals.unknownModels.add(c.model || '(no model name)');
         totals.unpricedCalls++;
-        ttl = 5;
-        prev = null;
         continue;
       }
-      if (!priced) totals.streams++;
-      priced = true;
+      if (!end) totals.streams++;
       totals.calls++;
       totals.firstT = Math.min(totals.firstT, c.t);
       totals.lastT = Math.max(totals.lastT, c.t);
@@ -88,10 +89,11 @@ export function analyze(streams, opts = {}) {
       totals.writeCost += writeCost(c, p);
       extra1h.set(totals.streams, (extra1h.get(totals.streams) || 0) + c.w5m * (p.write1h - p.write5m));
 
+      const prev = last.get(p.model);
       if (prev) {
-        const g = (c.t - prev.t) / 60000;
+        const g = prev.pause;
         if (g >= 4) {
-          const prevCtx = promptOf(prev);
+          const prevCtx = promptOf(prev.call);
           // Tokens that were already in the conversation and had to be written again. The rest of the
           // write is new content on this turn. It costs the same either way, so it isn't idle tax.
           const again = Math.min(c.write, Math.max(0, prevCtx - c.read));
@@ -104,7 +106,7 @@ export function analyze(streams, opts = {}) {
           const redoneCost = redone1h * p.write1h + (redone - redone1h) * p.write5m;
           const gap = {
             g,
-            ttl,
+            ttl: prev.ttl,
             ctx: prevCtx, // what a ping or a compaction during the gap would have had to read
             ctxP: priceFor(c.model, prevCtx),
             stream: totals.streams,
@@ -113,6 +115,9 @@ export function analyze(streams, opts = {}) {
             redoneCost,
             fresh: c.write - redone,
             freshCost: actual - redoneCost, // paid whatever you do about the gap
+            fresh1h: c.w1h - redone1h,
+            fresh5m: c.w5m - (redone - redone1h),
+            input: c.input,
             w5m: c.w5m,
             actual,
             p,
@@ -124,14 +129,13 @@ export function analyze(streams, opts = {}) {
           if (missed) events.push(gap);
         }
       }
-      ttl = ttlAfter(c, ttl);
-      prev = c;
+      end = { call: c, p, ttl: ttlAfter(c, prev ? prev.ttl : 5), pause: 0 };
+      last.set(p.model, end);
     }
     // A main session that ended. Nothing can know you won't return, so a live policy keeps paying.
-    if (prev && s.kind !== 'subagent') {
-      const ctx = promptOf(prev);
-      const p = priceFor(prev.model, ctx);
-      if (p && ctx >= o.minWrite) ends.push({ t: prev.t, ttl, ctx, p });
+    if (end && s.kind !== 'subagent') {
+      const ctx = promptOf(end.call);
+      if (ctx >= o.minWrite) ends.push({ t: lastT, ttl: end.ttl, ctx, p: end.p });
     }
   }
   const scanEnd = totals.lastT;
@@ -166,7 +170,7 @@ export function analyze(streams, opts = {}) {
     let compactions = 0;
     let pings = 0;
     for (const e of ends) {
-      const idle = (scanEnd - e.t) / 60000;
+      const idle = Math.max(0, scanEnd - e.t) / 60000;
       const n = Math.floor(Math.min(idle, K) / pingEvery(e.ttl));
       pings += n;
       cost += n * e.ctx * e.p.read;
@@ -181,8 +185,12 @@ export function analyze(streams, opts = {}) {
   // ---- policy simulations over every gap >= 4 min
   const pingEvery = (ttl) => (ttl >= 60 ? 55 : 4.5);
   const compactAt = (ttl) => (ttl >= 60 ? 55 : 4);
-  const summaryWrite = (gp) => (S + PREFIX) * (gp.ttl >= 60 ? gp.p.write1h : gp.p.write5m);
-  const compactCost = (gp) => gp.ctx * gp.ctxP.read + S * gp.ctxP.output + summaryWrite(gp) + gp.freshCost;
+  const compactCost = (gp) => {
+    // The return is a much shorter prompt now, which costs less per token on some models.
+    const p = priceFor(gp.p.model, S + PREFIX + gp.fresh + gp.input);
+    const summary = (S + PREFIX) * (gp.ttl >= 60 ? p.write1h : p.write5m);
+    return gp.ctx * gp.ctxP.read + S * gp.ctxP.output + summary + gp.fresh1h * p.write1h + gp.fresh5m * p.write5m;
+  };
   const pingCost = (gp, minutes) => Math.floor(minutes / pingEvery(gp.ttl)) * gp.ctx * gp.ctxP.read;
   // The same return with the cache still warm: a cheap read instead of a re-cache.
   const warmCost = (gp) => gp.redone * gp.p.read + gp.freshCost;

@@ -93,7 +93,7 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
       L.push(dim('  Nothing to fix. Run this again after a few weeks of longer sessions.'));
     }
     L.push('');
-    L.push(dim(`  A "cold return" = at least ${tok(r.options.minWrite)} tokens of the conversation cached again after a gap > ${r.options.minGapMin} min. Nothing was sent anywhere.`));
+    L.push(dim(`  A "cold return" = at least ${tok(r.options.minWrite)} tokens of the conversation cached again after a gap > ${r.options.minGapMin} min, where cache reads fell below half the prior context. Nothing was sent anywhere.`));
     L.push('');
     return L.join('\n');
   }
