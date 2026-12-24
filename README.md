@@ -80,7 +80,7 @@ The idea is the same for every model: find the long gaps, see what had to be rep
 | **Compact before expiry** | Summarize the conversation just before the cache expires, then continue from the short summary. Main sessions only. | Costs a model call, and the system prompt must be re-cached on return. Summaries can lose detail such as exact file paths and IDs. |
 | **Keep warm** | Send a tiny request that generates nothing (`max_tokens: 0`) just before expiry, up to a limit. Main sessions only. | Costs a ping per hour, including on sessions you never return to. May count against plan limits. |
 | **Warm Window** (keep warm, then compact) | Keep the cache warm through short breaks; if you're gone longer than *K* minutes, compact while it's still warm. *K* is tuned on your own history. | The strategy this project wants to automate |
-| **Best possible** | The cheapest choice for each gap, picked with hindsight | A floor no real policy can reach; shows how much is left on the table |
+| **Best possible** | The cheapest choice for each gap, and the best cache length for each conversation, picked with hindsight | A floor no real policy can reach; shows how much is left on the table |
 
 ## Example output
 
@@ -104,15 +104,15 @@ The idea is the same for every model: find the long gaps, see what had to be rep
   WHAT EACH FIX WOULD HAVE COST  (same 1105 gaps, cache cost around them)
   What you did                                                         $459  baseline
   Force 1-hour cache everywhere (ENABLE_PROMPT_CACHING_1H)             $466  costs $7.18 more
-  Compact right before the cache expires                               $401  saves $57.95 (12.6%)
-  Keep warm up to 240 min, then let it expire                          $405  saves $53.53 (11.7%)
-  Keep warm up to 240 min, then compact (Warm Window)                  $375  saves $83.80 (18.3%)
-  Best possible (hindsight, not achievable)                            $268  saves $191 (41.6%)
+  Compact right before the cache expires                               $404  saves $54.22 (11.8%)
+  Keep warm up to 120 min, then let it expire                          $415  saves $44.00 (9.6%)
+  Keep warm up to 120 min, then compact (Warm Window)                  $384  saves $74.40 (16.2%)
+  Best possible (hindsight, not achievable)                            $149  saves $309 (67.4%)
 ```
 
 The full report also lists which projects the idle tax came from (folder names only), what you can do about it today, and a one-line receipt you can share.
 
-**How to read it:** in this history, most subagent misses were 5–15 minute waits, and most of the user's own misses were 1–24 hour breaks. Nothing outside a running subagent can ping or compact it, so those strategies only count main sessions, and they also pay for sessions you never came back to. Warm Window would have saved about 18%. With *K* tuned only on the earlier logs and scored on the unseen last 30 days, it saved 14%. That's a real but modest saving, not a way to erase the idle tax.
+**How to read it:** in this history, most subagent misses were 5–15 minute waits, and most of the user's own misses were 1–24 hour breaks. Nothing outside a running subagent can ping or compact it, so those strategies only count main sessions, and they also pay for sessions you never came back to. Warm Window would have saved about 16%. With *K* tuned only on the earlier logs and scored on the unseen last 30 days, it saved 12%. That's a real but modest saving, not a way to erase the idle tax.
 
 ## Does it work for real?
 
@@ -152,7 +152,7 @@ If you have Codex installed, `scan` adds a second report from `~/.codex/sessions
 
 Codex support **measures only** for now: it shows your cold returns, idle tax, gap lengths and top projects, but no fix simulations, because the Claude ones haven't been tested on OpenAI's caching.
 
-A Codex cold return is a gap over 5 minutes where the cached tokens fell below half of the previous context and at least 20k tokens had to be redone. Only tokens already in the conversation count, so new content on that turn isn't called idle tax. Models it can't price are listed in the report rather than guessed. Costs use OpenAI API list prices, without long-context rates, so very large sessions may cost more. Compressed archived sessions (`.jsonl.zst`) aren't read.
+A Codex cold return is a gap over 5 minutes where the cached tokens fell below half of the previous context and at least 20k tokens had to be redone. Only tokens already in the conversation count, so new content on that turn isn't called idle tax. Models it can't price are named in the report and left out of the totals, not guessed. Costs use OpenAI API list prices, without long-context rates, so very large sessions may cost more. Compressed archived sessions (`.jsonl.zst`) aren't read.
 
 ## Any other model
 
@@ -211,7 +211,7 @@ npx github:Shoberman2/warm-window scan [options]
   --price <i,c,o[,w]>   recorded-model prices per 1M tokens: input, cached, output, cache write
   --min-gap <minutes>   recorded models: shortest gap that counts as a return (default 5)
   --days <n>            only the last n days
-  --min-write <tokens>  smallest re-cache that counts as a cold return (default 20000, or 2000 for local models)
+  --min-write <tokens>  fewest re-cached tokens that count as a cold return (default 20000, or 2000 for local models)
   --summary <tokens>    assumed compaction summary size (default 10000)
   --json                machine-readable output (project names shortened unless --paths)
   --receipt             print only the one-line shareable receipt
@@ -250,7 +250,7 @@ This first version only measures. What gets built next depends on whether people
 ```
 git clone https://github.com/Shoberman2/warm-window
 cd warm-window
-npm test                 # 48 tests, no dependencies to install
+npm test                 # 50 tests, no dependencies to install
 node bin/warm-window.js scan
 ```
 

@@ -43,7 +43,7 @@ export function analyze(streams, opts = {}) {
 
   const totals = {
     calls: 0,
-    streams: streams.length,
+    streams: 0,
     readTokens: 0,
     writeTokens: 0,
     write5mTokens: 0,
@@ -53,52 +53,61 @@ export function analyze(streams, opts = {}) {
     firstT: Infinity,
     lastT: 0,
     unknownModels: new Set(),
-    unpricedCalls: 0, // calls on those models, left out of every number except the dates
+    unpricedCalls: 0, // calls on those models, left out of every other number
   };
 
   const events = []; // idle returns
   const gaps = []; // every gap long enough for a policy to act on
   const ends = []; // main sessions at their last call
+  const extra1h = new Map(); // per conversation: the added cost if its 5-minute writes were all 1-hour ones
 
   for (const s of streams) {
     let ttl = 5;
     let prev = null;
+    let priced = false;
     for (const c of s.calls) {
-      totals.firstT = Math.min(totals.firstT, c.t);
-      totals.lastT = Math.max(totals.lastT, c.t);
       const p = priceFor(c.model, promptOf(c));
       if (!p) {
+        // Start over after it, so an unpriced call can't put a cost on the next one.
         totals.unknownModels.add(c.model || '(no model name)');
         totals.unpricedCalls++;
-        ttl = ttlAfter(c, ttl);
-        prev = c;
+        ttl = 5;
+        prev = null;
         continue;
       }
+      if (!priced) totals.streams++;
+      priced = true;
       totals.calls++;
+      totals.firstT = Math.min(totals.firstT, c.t);
+      totals.lastT = Math.max(totals.lastT, c.t);
       totals.readTokens += c.read;
       totals.writeTokens += c.write;
       totals.write5mTokens += c.w5m;
       totals.write1hTokens += c.w1h;
       totals.readCost += c.read * p.read;
       totals.writeCost += writeCost(c, p);
+      extra1h.set(totals.streams, (extra1h.get(totals.streams) || 0) + c.w5m * (p.write1h - p.write5m));
 
       if (prev) {
         const g = (c.t - prev.t) / 60000;
         if (g >= 4) {
-          const ctx = promptOf(c);
           const prevCtx = promptOf(prev);
           // Tokens that were already in the conversation and had to be written again. The rest of the
           // write is new content on this turn. It costs the same either way, so it isn't idle tax.
           const again = Math.min(c.write, Math.max(0, prevCtx - c.read));
           // Cold = a lot written again AND reads collapsed. A big write on top of a healthy read is just new content.
-          const missed = again >= o.minWrite && g > o.minGapMin && c.read < 0.5 * prevCtx;
+          const missed = again > 0 && again >= o.minWrite && g > o.minGapMin && c.read < 0.5 * prevCtx;
           const actual = writeCost(c, p);
           const redone = missed ? again : 0;
-          const redoneCost = missed ? actual * (redone / c.write) : 0;
+          // The old conversation comes first in a prompt, and 1-hour cache blocks come before 5-minute ones.
+          const redone1h = Math.min(redone, c.w1h);
+          const redoneCost = redone1h * p.write1h + (redone - redone1h) * p.write5m;
           const gap = {
             g,
             ttl,
-            ctx,
+            ctx: prevCtx, // what a ping or a compaction during the gap would have had to read
+            ctxP: priceFor(c.model, prevCtx),
+            stream: totals.streams,
             missed,
             redone,
             redoneCost,
@@ -173,7 +182,8 @@ export function analyze(streams, opts = {}) {
   const pingEvery = (ttl) => (ttl >= 60 ? 55 : 4.5);
   const compactAt = (ttl) => (ttl >= 60 ? 55 : 4);
   const summaryWrite = (gp) => (S + PREFIX) * (gp.ttl >= 60 ? gp.p.write1h : gp.p.write5m);
-  const compactCost = (gp) => gp.ctx * gp.p.read + S * gp.p.output + summaryWrite(gp) + gp.freshCost;
+  const compactCost = (gp) => gp.ctx * gp.ctxP.read + S * gp.ctxP.output + summaryWrite(gp) + gp.freshCost;
+  const pingCost = (gp, minutes) => Math.floor(minutes / pingEvery(gp.ttl)) * gp.ctx * gp.ctxP.read;
   // The same return with the cache still warm: a cheap read instead of a re-cache.
   const warmCost = (gp) => gp.redone * gp.p.read + gp.freshCost;
 
@@ -183,24 +193,16 @@ export function analyze(streams, opts = {}) {
   const policyActual = () => gaps.reduce((a, gp) => a + gp.actual, 0);
 
   // A) Force 1-hour TTL on every write.
+  const ttl1hCost = (gp) => {
+    if (!gp.missed) return gp.actual;
+    return gp.g <= 60 ? gp.redone * gp.p.read + gp.fresh * gp.p.write1h : (gp.redone + gp.fresh) * gp.p.write1h;
+  };
+  // Every 5-minute write now costs the 1-hour rate. Cold returns are repriced by ttl1hCost, so they don't pay twice.
+  const surcharges = new Map(extra1h);
+  for (const gp of gaps) if (gp.missed) surcharges.set(gp.stream, surcharges.get(gp.stream) - gp.w5m * (gp.p.write1h - gp.p.write5m));
   function policyTtl1h() {
-    let cost = 0;
-    for (const gp of gaps) {
-      if (gp.missed && gp.g <= 60) cost += gp.redone * gp.p.read + gp.fresh * gp.p.write1h;
-      else if (gp.missed) cost += (gp.redone + gp.fresh) * gp.p.write1h;
-      else cost += gp.actual;
-    }
-    // Every 5-minute write anywhere now costs the 1-hour rate.
-    let surcharge = 0;
-    for (const s of streams)
-      for (const c of s.calls) {
-        if (!c.w5m) continue;
-        const p = priceFor(c.model, promptOf(c));
-        if (p) surcharge += c.w5m * (p.write1h - p.write5m);
-      }
-    // Cold returns were already repriced above, so they don't pay the surcharge again.
-    for (const gp of gaps) if (gp.missed) surcharge -= gp.w5m * (gp.p.write1h - gp.p.write5m);
-    return { cost: cost + surcharge, surcharge };
+    const surcharge = [...surcharges.values()].reduce((a, x) => a + x, 0);
+    return { cost: gaps.reduce((a, gp) => a + ttl1hCost(gp), 0) + surcharge, surcharge };
   }
 
   // B) Compact just before the cache would expire.
@@ -237,7 +239,7 @@ export function analyze(streams, opts = {}) {
       const every = pingEvery(gp.ttl);
       const n = Math.floor(Math.min(gp.g, K) / every);
       pings += n;
-      cost += n * gp.ctx * gp.p.read;
+      cost += pingCost(gp, Math.min(gp.g, K));
       if (gp.g <= K) {
         cost += warmCost(gp);
       } else if (thenCompact) {
@@ -256,18 +258,18 @@ export function analyze(streams, opts = {}) {
     };
   }
 
-  // D) Hindsight: the cheapest choice for each gap if you knew when you'd return.
+  // D) Hindsight: the cheapest choice for each gap if you knew when you'd return. The cache length is
+  // set when a conversation starts, so that choice is made once per conversation.
   function policyOracle() {
-    let cost = 0;
+    const perGap = new Map();
+    const with1h = new Map(surcharges);
     for (const gp of gaps) {
-      if (untouchable(gp)) {
-        cost += gp.actual;
-        continue;
-      }
-      const warm =
-        Math.floor(gp.g / pingEvery(gp.ttl)) * gp.ctx * gp.p.read + warmCost(gp);
-      cost += Math.min(gp.actual, warm, compactCost(gp));
+      const best = untouchable(gp) ? gp.actual : Math.min(gp.actual, pingCost(gp, gp.g) + warmCost(gp), compactCost(gp));
+      perGap.set(gp.stream, (perGap.get(gp.stream) || 0) + best);
+      with1h.set(gp.stream, with1h.get(gp.stream) + ttl1hCost(gp));
     }
+    let cost = 0;
+    for (const [stream, best] of perGap) cost += Math.min(best, with1h.get(stream));
     return { cost };
   }
 

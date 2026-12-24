@@ -76,7 +76,7 @@ const BUCKETS = [
 ];
 
 export function analyzeCodex(streams, { minWrite = 20000, minGapMin = 5 } = {}) {
-  const totals = { calls: 0, streams: streams.length, readTokens: 0, inputTokens: 0, spend: 0, firstT: Infinity, lastT: 0 };
+  const totals = { calls: 0, unpricedCalls: 0, streams: 0, readTokens: 0, inputTokens: 0, spend: 0, firstT: Infinity, lastT: 0 };
   const unknown = new Set();
   const byProject = new Map();
   const buckets = BUCKETS.map((b) => ({ ...b, main: 0, subagent: 0, tax: 0 }));
@@ -84,25 +84,30 @@ export function analyzeCodex(streams, { minWrite = 20000, minGapMin = 5 } = {}) 
 
   for (const s of streams) {
     let prev = null;
+    let priced = false;
     for (const c of s.calls) {
+      const p = priceForOpenAI(c.model);
+      if (!p) {
+        // Start over after it, so an unpriced call can't put a cost on the next one.
+        unknown.add(c.model || '(no model name)');
+        totals.unpricedCalls++;
+        prev = null;
+        continue;
+      }
+      if (!priced) totals.streams++;
+      priced = true;
       totals.calls++;
       totals.readTokens += c.read;
       totals.inputTokens += c.input;
       totals.firstT = Math.min(totals.firstT, c.t);
       totals.lastT = Math.max(totals.lastT, c.t);
-      const p = priceForOpenAI(c.model);
-      if (!p) {
-        if (c.model) unknown.add(c.model);
-        prev = c;
-        continue;
-      }
       totals.spend += c.uncached * p.input + c.read * p.read + c.write * p.write + c.output * p.output;
       if (prev) {
         const g = (c.t - prev.t) / 60000;
         // Tokens that were already in the conversation and had to be processed again.
         // New content on this turn would cost the same either way, so it isn't idle tax.
         const redone = Math.min(c.uncached + c.write, Math.max(0, prev.input - c.read));
-        if (g > minGapMin && redone >= minWrite && c.read < 0.5 * prev.input) {
+        if (g > minGapMin && redone > 0 && redone >= minWrite && c.read < 0.5 * prev.input) {
           const paid = c.uncached + c.write;
           const rate = paid ? (c.uncached * p.input + c.write * p.write) / paid : p.input;
           const tax = redone * (rate - p.read);

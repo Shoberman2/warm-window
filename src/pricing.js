@@ -39,16 +39,18 @@ const PRICES = {
 // Anthropic's own second names for the same models.
 const CLAUDE_ALIASES = { 'claude-opus-4-0': 'claude-opus-4', 'claude-sonnet-4-0': 'claude-sonnet-4' };
 
-/** The plain model name, without the date, cloud or context-size decorations different tools add. */
+// The only extra wording that is removed, one known format at a time. Anything else makes it an unknown model.
+const BEDROCK = /^(?:arn:aws[a-z-]*:bedrock:.*\/)?(?:[a-z]+(?:-[a-z]+)*\.)?anthropic\.(claude-[a-z0-9-]+?)(?:-v\d+(?::\d+)?)?$/;
+
+/** The plain model name, without the date, cloud or context-size wording different tools add. */
 function plainName(model) {
   return String(model || '')
     .toLowerCase()
     .trim()
-    .replace(/^.*\//, '') // "anthropic/claude-..."
-    .replace(/^(?:[a-z-]+\.)?anthropic\./, '') // Bedrock: "us.anthropic.claude-..."
-    .replace(/\[1m\]$/, '')
-    .replace(/-v\d+(?::\d+)?$/, '') // Bedrock: "...-v1:0"
-    .replace(/-latest$/, '')
+    .replace(/\[1m\]$/, '') // Claude Code's long-context setting
+    .replace(BEDROCK, '$1') // "us.anthropic.claude-...-v1:0"
+    .replace(/^(?:anthropic\/(?=claude-)|openai\/(?=gpt-))/, '') // gateways
+    .replace(/^(claude-3-5-haiku)-latest$/, '$1')
     .replace(/[-@]\d{8}$/, '') // "-20251101", or "@20251101" on Google Cloud
     .replace(/-\d{4}-\d{2}-\d{2}$/, ''); // OpenAI: "-2026-01-31"
 }
