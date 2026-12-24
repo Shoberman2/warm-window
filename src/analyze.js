@@ -91,21 +91,25 @@ export function analyze(streams, opts = {}) {
 
       const prev = last.get(p.model);
       if (prev) {
-        const g = prev.pause;
-        if (g >= 4) {
+        // Two clocks. The break is the longest silence in the conversation. The cache has aged for
+        // longer than that if another model was used in between.
+        const pause = prev.pause;
+        const g = (c.t - prev.call.t) / 60000;
+        if (pause >= 4) {
           const prevCtx = promptOf(prev.call);
           // Tokens that were already in the conversation and had to be written again. The rest of the
           // write is new content on this turn. It costs the same either way, so it isn't idle tax.
           const again = Math.min(c.write, Math.max(0, prevCtx - c.read));
           // Cold = a lot written again AND reads collapsed. A big write on top of a healthy read is just new content.
-          const missed = again > 0 && again >= o.minWrite && g > o.minGapMin && c.read < 0.5 * prevCtx;
+          const missed = again > 0 && again >= o.minWrite && pause > o.minGapMin && c.read < 0.5 * prevCtx;
           const actual = writeCost(c, p);
           const redone = missed ? again : 0;
           // The old conversation comes first in a prompt, and 1-hour cache blocks come before 5-minute ones.
           const redone1h = Math.min(redone, c.w1h);
           const redoneCost = redone1h * p.write1h + (redone - redone1h) * p.write5m;
           const gap = {
-            g,
+            g, // minutes since this model's cache was last used
+            pause, // minutes you were away
             ttl: prev.ttl,
             ctx: prevCtx, // what a ping or a compaction during the gap would have had to read
             ctxP: priceFor(c.model, prevCtx),
@@ -152,7 +156,7 @@ export function analyze(streams, opts = {}) {
   }
 
   const buckets = BUCKETS.map(([label, lo, hi]) => {
-    const inB = events.filter((e) => e.g > lo && e.g <= hi);
+    const inB = events.filter((e) => e.pause > lo && e.pause <= hi);
     return {
       label,
       events: inB.length,

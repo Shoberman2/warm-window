@@ -48,13 +48,16 @@ function unpricedNote(t) {
   ];
 }
 
+// A receipt gets shared on its own, so it says when part of the history is missing from it.
+const partial = (t) => (t.unpricedCalls ? ', priced calls only' : '');
+
 const noReceipt = (what, t) => `No ${what} receipt: no known price for ${t.unknownModels.join(', ')}.`;
 
 export function receiptLine(r) {
   if (!r.totals.calls && r.totals.unpricedCalls) return noReceipt('Claude Code', r.totals);
   return `My Claude Code idle tax: ${usd(r.idle.tax)} across ${r.idle.events} cold returns (${pct(
     r.idle.shareOfCacheSpend,
-  )} of cache spend). Check yours: ${RUN} scan`;
+  )} of cache spend${partial(r.totals)}). Check yours: ${RUN} scan`;
 }
 
 export function renderReport(r, { showPaths = false, top = 5 } = {}) {
@@ -166,7 +169,7 @@ export function codexReceiptLine(r) {
   if (!r.totals.calls && r.totals.unpricedCalls) return noReceipt('Codex', r.totals);
   return `My Codex idle tax: ${usd(r.idle.tax)} across ${r.idle.events} cold returns (${pct(
     r.idle.shareOfSpend,
-  )} of spend). Check yours: ${RUN} scan`;
+  )} of spend${partial(r.totals)}). Check yours: ${RUN} scan`;
 }
 
 export function renderCodexReport(r, { showPaths = false, top = 5 } = {}) {

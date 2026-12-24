@@ -250,7 +250,7 @@ This first version only measures. What gets built next depends on whether people
 ```
 git clone https://github.com/Shoberman2/warm-window
 cd warm-window
-npm test                 # 50 tests, no dependencies to install
+npm test                 # no dependencies to install
 node bin/warm-window.js scan
 ```
 

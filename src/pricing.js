@@ -42,8 +42,11 @@ const CLAUDE_ALIASES = { 'claude-opus-4-0': 'claude-opus-4', 'claude-sonnet-4-0'
 // The only extra wording that is removed, one known format at a time. Anything else makes it an unknown model.
 const BEDROCK = /^(?:arn:aws[a-z-]*:bedrock:.*\/)?(?:[a-z]+(?:-[a-z]+)*\.)?anthropic\.(claude-[a-z0-9-]+?)(?:-v1(?::0)?)?$/;
 
-const DATE_CLAUDE = /[-@]20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/; // "-20251101", or "@20251101" on Google Cloud
-const DATE_OPENAI = /-20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/; // "-2026-01-31"
+const DATE_CLAUDE = /[-@](20\d{2})(\d{2})(\d{2})$/; // "-20251101", or "@20251101" on Google Cloud
+const DATE_OPENAI = /-(20\d{2})-(\d{2})-(\d{2})$/; // "-2026-01-31"
+
+/** Drops the match if it is a day that exists. "20260231" stays, so that name is unknown. */
+const realDate = (match, y, m, d) => (new Date(Date.UTC(y, m - 1, d)).toISOString().startsWith(`${y}-${m}-${d}`) ? '' : match);
 
 /** The plain model name, without the date, cloud or context-size wording different tools add. */
 function plainName(model) {
@@ -54,8 +57,8 @@ function plainName(model) {
     .replace(BEDROCK, '$1') // "us.anthropic.claude-...-v1:0"
     .replace(/^(?:anthropic\/(?=claude-)|openai\/(?=gpt-))/, '') // gateways
     .replace(/^(claude-3-5-haiku)-latest$/, '$1')
-    .replace(DATE_CLAUDE, '')
-    .replace(DATE_OPENAI, '');
+    .replace(DATE_CLAUDE, realDate)
+    .replace(DATE_OPENAI, realDate);
 }
 
 /**

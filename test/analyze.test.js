@@ -144,8 +144,8 @@ test('a new version never borrows an older price', () => {
 });
 
 test('made-up dates and versions are not a known model', () => {
-  for (const name of ['claude-opus-5-6-20269999', 'claude-opus-5-6@20260231x', 'us.anthropic.claude-opus-4-6-v7', 'anthropic.claude-opus-4-6-v1:9']) assert.equal(priceFor(name), null, name);
-  for (const name of ['gpt-6.3-astra-2026-99-99', 'gpt-6.3-astra-1999-01-01']) assert.equal(priceForOpenAI(name), null, name);
+  for (const name of ['claude-opus-5-6-20269999', 'claude-opus-5-6@20260231', 'claude-opus-5-6-20260001', 'us.anthropic.claude-opus-4-6-v7', 'anthropic.claude-opus-4-6-v1:9']) assert.equal(priceFor(name), null, name);
+  for (const name of ['gpt-6.3-astra-2026-99-99', 'gpt-6.3-astra-2026-02-31', 'gpt-6.3-astra-1999-01-01']) assert.equal(priceForOpenAI(name), null, name);
 });
 
 test('the same model is recognised under the names other tools give it', () => {
@@ -212,6 +212,20 @@ test('switching models after a break is not idle tax: the new model has its own 
   ]);
   assert.equal(r.idle.events, 0);
   assert.equal(r.gapsConsidered, 0);
+});
+
+test('a cache keeps ageing while you use another model', () => {
+  const at = (t, id, model, use) => line({ t: min(t), id, model, ...use });
+  const opus = 'claude-opus-5-6';
+  // Silent for 35 minutes twice, but Opus itself was last used 70 minutes ago: a 1-hour cache would be gone too.
+  const r = analyze([
+    parseTranscript([at(0, 'a', opus, { w5m: 100000 }), at(35, 'b', 'claude-haiku-5-5', { w1h: 100000 }), at(70, 'c', opus, { w5m: 100000 })].join('\n')),
+  ]);
+  assert.equal(r.idle.events, 1);
+  assert.equal(r.idle.buckets.find((b) => b.label === '15-60 min').events, 1);
+  const p = priceFor(opus);
+  const extra = 100000 * (p.write1h - p.write5m);
+  assert.ok(Math.abs(r.policies.find((x) => x.key === 'ttl1h').saved + 2 * extra) < 1e-9);
 });
 
 test('a compacted return is priced as the short prompt it became', () => {
