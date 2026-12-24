@@ -119,8 +119,9 @@ export function analyze(streams, opts = {}) {
             redoneCost,
             fresh: c.write - redone,
             freshCost: actual - redoneCost, // paid whatever you do about the gap
-            fresh1h: c.w1h - redone1h,
-            fresh5m: c.w5m - (redone - redone1h),
+            // What is really new on this turn, cold return or not. After a compaction only this is left to write.
+            new1h: c.w1h - Math.min(again, c.w1h),
+            new5m: c.w5m - (again - Math.min(again, c.w1h)),
             input: c.input,
             w5m: c.w5m,
             actual,
@@ -139,7 +140,7 @@ export function analyze(streams, opts = {}) {
     // A main session that ended. Nothing can know you won't return, so a live policy keeps paying.
     if (end && s.kind !== 'subagent') {
       const ctx = promptOf(end.call);
-      if (ctx >= o.minWrite) ends.push({ t: lastT, ttl: end.ttl, ctx, p: end.p });
+      if (ctx >= o.minWrite) ends.push({ t: end.call.t, ttl: end.ttl, ctx, p: end.p });
     }
   }
   const scanEnd = totals.lastT;
@@ -174,7 +175,7 @@ export function analyze(streams, opts = {}) {
     let compactions = 0;
     let pings = 0;
     for (const e of ends) {
-      const idle = Math.max(0, scanEnd - e.t) / 60000;
+      const idle = (scanEnd - e.t) / 60000;
       const n = Math.floor(Math.min(idle, K) / pingEvery(e.ttl));
       pings += n;
       cost += n * e.ctx * e.p.read;
@@ -188,12 +189,13 @@ export function analyze(streams, opts = {}) {
 
   // ---- policy simulations over every gap >= 4 min
   const pingEvery = (ttl) => (ttl >= 60 ? 55 : 4.5);
+  const lifetime = (ttl) => (ttl >= 60 ? 60 : 5);
   const compactAt = (ttl) => (ttl >= 60 ? 55 : 4);
   const compactCost = (gp) => {
     // The return is a much shorter prompt now, which costs less per token on some models.
-    const p = priceFor(gp.p.model, S + PREFIX + gp.fresh + gp.input);
+    const p = priceFor(gp.p.model, S + PREFIX + gp.new1h + gp.new5m + gp.input);
     const summary = (S + PREFIX) * (gp.ttl >= 60 ? p.write1h : p.write5m);
-    return gp.ctx * gp.ctxP.read + S * gp.ctxP.output + summary + gp.fresh1h * p.write1h + gp.fresh5m * p.write5m;
+    return gp.ctx * gp.ctxP.read + S * gp.ctxP.output + summary + gp.new1h * p.write1h + gp.new5m * p.write5m;
   };
   const pingCost = (gp, minutes) => Math.floor(minutes / pingEvery(gp.ttl)) * gp.ctx * gp.ctxP.read;
   // The same return with the cache still warm: a cheap read instead of a re-cache.
@@ -252,7 +254,9 @@ export function analyze(streams, opts = {}) {
       const n = Math.floor(Math.min(gp.g, K) / every);
       pings += n;
       cost += pingCost(gp, Math.min(gp.g, K));
-      if (gp.g <= K) {
+      // Without a compaction, the last ping keeps the cache for one more lifetime.
+      const warmUntil = thenCompact || !n ? K : n * every + lifetime(gp.ttl);
+      if (gp.g <= Math.max(K, warmUntil)) {
         cost += warmCost(gp);
       } else if (thenCompact) {
         cost += compactCost(gp);
@@ -276,7 +280,10 @@ export function analyze(streams, opts = {}) {
     const perGap = new Map();
     const with1h = new Map(surcharges);
     for (const gp of gaps) {
-      const best = untouchable(gp) ? gp.actual : Math.min(gp.actual, pingCost(gp, gp.g) + warmCost(gp), compactCost(gp));
+      // Only the pings it takes for the last one to reach your return.
+      const pings = Math.max(0, Math.ceil((gp.g - lifetime(gp.ttl)) / pingEvery(gp.ttl)));
+      const warm = pings * gp.ctx * gp.ctxP.read + warmCost(gp);
+      const best = untouchable(gp) ? gp.actual : Math.min(gp.actual, warm, compactCost(gp));
       perGap.set(gp.stream, (perGap.get(gp.stream) || 0) + best);
       with1h.set(gp.stream, with1h.get(gp.stream) + ttl1hCost(gp));
     }

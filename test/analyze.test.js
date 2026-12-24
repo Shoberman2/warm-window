@@ -228,6 +228,28 @@ test('a cache keeps ageing while you use another model', () => {
   assert.ok(Math.abs(r.policies.find((x) => x.key === 'ttl1h').saved + 2 * extra) < 1e-9);
 });
 
+test('what counts as a cold return does not change what a compaction costs', () => {
+  const back = parseTranscript([line({ t: min(0), id: 'a', w1h: 100000 }), line({ t: min(120), id: 'b', w1h: 100000 })].join('\n'));
+  const cost = (minWrite) => {
+    const x = analyze([back], { minWrite }).policies.find((pl) => pl.key === 'compact');
+    return x.cost - x.endSpend;
+  };
+  assert.equal(cost(120000), cost(20000));
+});
+
+test('a cache is as old as its own last call, even if the session went on with an unknown model', () => {
+  const s = parseTranscript([line({ t: min(0), id: 'a', w1h: 100000 }), line({ t: min(70), id: 'b', model: 'claude-opus-9', w1h: 1000 })].join('\n'), '/x/m.jsonl');
+  const other = parseTranscript(line({ t: min(75), id: 'z', w1h: 1000 }), '/x/other.jsonl');
+  assert.ok(analyze([s, other]).policies.find((x) => x.key === 'compact').endSpend > 0);
+});
+
+test('the last ping keeps a cache warm for one more lifetime', () => {
+  const back = (t) => parseTranscript([line({ t: min(0), id: 'a', w1h: 100000 }), line({ t: min(t), id: 'b', w1h: 100000 })].join('\n'));
+  const keep = (t) => analyze([back(t)], { hybridCandidates: [60] }).policies.find((x) => x.key === 'keepwarm');
+  assert.ok(keep(114).saved > 0); // pinged at 55 minutes, so warm until 115
+  assert.ok(keep(116).saved < 0);
+});
+
 test('a compacted return is priced as the short prompt it became', () => {
   const haiku = 'claude-haiku-5-5';
   // 95k before the break and about 10k new on return: over the 100k step. Compacted it is 47k, under it.
@@ -368,7 +390,7 @@ test('hindsight is never beaten, and no total is ever NaN, over many made-up his
       let t = min(next() * 600);
       let ctx = 0;
       const calls = Array.from({ length: 1 + Math.floor(next() * 6) }, () => {
-        t += pick([1, 4.2, 10, 50, 70, 300, 2000]) * 60000;
+        t += pick([1, 4.2, 10, 18, 50, 70, 114, 300, 2000]) * 60000;
         const read = pick([0, 0, ctx, Math.floor(ctx / 3)]);
         const w1h = pick([0, 0, 30000, 120000]);
         const w5m = pick([0, 5000, 60000, 150000]);

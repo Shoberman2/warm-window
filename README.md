@@ -104,10 +104,10 @@ The idea is the same for every model: find the long gaps, see what had to be rep
   WHAT EACH FIX WOULD HAVE COST  (same 1104 gaps, cache cost around them)
   What you did                                                         $453  baseline
   Force 1-hour cache everywhere (ENABLE_PROMPT_CACHING_1H)             $466  costs $12.71 more
-  Compact right before the cache expires                               $399  saves $54.22 (12.0%)
-  Keep warm up to 120 min, then let it expire                          $414  saves $38.47 (8.5%)
-  Keep warm up to 120 min, then compact (Warm Window)                  $384  saves $68.87 (15.2%)
-  Best possible (hindsight, not achievable)                            $149  saves $304 (67.1%)
+  Compact right before the cache expires                               $398  saves $54.57 (12.0%)
+  Keep warm up to 120 min, then let it expire                          $402  saves $50.56 (11.2%)
+  Keep warm up to 120 min, then compact (Warm Window)                  $384  saves $69.21 (15.3%)
+  Best possible (hindsight, not achievable)                            $149  saves $304 (67.2%)
 ```
 
 The full report also lists which projects the idle tax came from (folder names only), what you can do about it today, and a one-line receipt you can share.
