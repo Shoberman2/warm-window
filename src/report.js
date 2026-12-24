@@ -53,6 +53,10 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
       `  ${t.calls.toLocaleString()} model calls · ${t.streams} sessions & subagents · ${day(t.firstT)} → ${day(t.lastT)}`,
     ),
   );
+  if (t.unpricedCalls) {
+    L.push(yellow(`  Unknown price: ${t.unknownModels.join(', ')}`));
+    L.push(dim(`  ${t.unpricedCalls.toLocaleString()} more calls used ${t.unknownModels.length === 1 ? 'this model' : 'these models'}. They are left out of every number below, not guessed.`));
+  }
   L.push('');
 
   // ---- receipt
@@ -69,8 +73,12 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
   L.push('');
 
   if (I.events === 0) {
-    L.push(green('  No idle tax found.') + ' None of your long conversations went cold and had to be re-cached.');
-    L.push(dim('  Nothing to fix. Run this again after a few weeks of longer sessions.'));
+    if (t.unpricedCalls) {
+      L.push(green('  No idle tax found') + ' in the calls it could price.');
+    } else {
+      L.push(green('  No idle tax found.') + ' None of your long conversations went cold and had to be re-cached.');
+      L.push(dim('  Nothing to fix. Run this again after a few weeks of longer sessions.'));
+    }
     L.push('');
     L.push(dim(`  A "cold return" = a cache write ≥ ${tok(r.options.minWrite)} tokens after a gap > ${r.options.minGapMin} min. Nothing was sent anywhere.`));
     L.push('');
@@ -137,7 +145,6 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
         `  Keep-warm pings may count against plan usage limits. Nothing was sent anywhere: this ran entirely on your machine.`,
     ),
   );
-  if (t.unknownModels.length) L.push(dim(`  Priced by family fallback: ${t.unknownModels.join(', ')}`));
   L.push('');
   return L.join('\n');
 }

@@ -69,9 +69,10 @@ test('idle tax = re-cache cost minus warm read cost', () => {
   assert.equal(r.idle.events, 2);
   assert.equal(r.idle.byKind.main.events, 1);
   assert.equal(r.idle.byKind.subagent.events, 1);
-  const expected = 150000 * (p.write1h - p.read) + 60000 * (p.write5m - p.read);
+  // Only what was already in each conversation: 142,003 of the 150,000 and 50,003 of the 60,000.
+  const expected = 142003 * (p.write1h - p.read) + 50003 * (p.write5m - p.read);
   assert.ok(Math.abs(r.idle.tax - expected) < 1e-9, `${r.idle.tax} vs ${expected}`);
-  assert.equal(r.idle.writeTokens, 210000);
+  assert.equal(r.idle.writeTokens, 192006);
 });
 
 test('policies: hindsight is the floor, hybrid beats doing nothing here', () => {
@@ -90,10 +91,87 @@ test('small writes after a gap are not counted as cold returns', () => {
   assert.equal(analyze([s]).idle.events, 0);
 });
 
-test('unknown models fall back by family', () => {
-  assert.equal(priceFor('claude-opus-9').model, 'claude-opus-5-5');
-  assert.equal(priceFor('claude-sonnet-4-5-20250929').model, 'claude-sonnet-4-5');
-  assert.equal(priceFor('claude-opus-4-1').exact, true);
+test('new content after a break is not idle tax, on Claude as on Codex', () => {
+  // 100k in the conversation, then back after 2 hours with a 60k file: only the 100k was redone.
+  const s = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 99997 }), line({ t: min(120), id: 'b', w1h: 160000 })].join('\n'),
+  );
+  const r = analyze([s]);
+  const p = priceFor('claude-opus-5-5');
+  assert.equal(r.idle.writeTokens, 100000);
+  assert.ok(Math.abs(r.idle.tax - 100000 * (p.write1h - p.read)) < 1e-9);
+  assert.equal(r.idle.buckets.reduce((a, b) => a + b.tokens, 0), 100000);
+  assert.equal(r.projects[0].tokens, 100000);
+
+  // A short conversation that comes back with a huge paste re-caches too little to count.
+  const paste = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 5000 }), line({ t: min(120), id: 'b', w1h: 160000 })].join('\n'),
+  );
+  assert.equal(analyze([paste]).idle.events, 0);
+});
+
+test('every strategy still pays for the new content', () => {
+  const s = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 99997 }), line({ t: min(120), id: 'b', w1h: 160000 })].join('\n'),
+  );
+  const r = analyze([s], { hybridCandidates: [240] });
+  const p = priceFor('claude-opus-5-5');
+  const fresh = 60000 * p.write1h;
+  for (const x of r.policies) assert.ok(x.cost >= fresh - 1e-9, `${x.key} forgot the new content`);
+  // Kept warm: two pings, a cheap read of the 100k, and the new content.
+  const warm = 2 * 160003 * p.read + 100000 * p.read + fresh;
+  assert.ok(Math.abs(r.policies.find((x) => x.key === 'keepwarm').cost - warm) < 1e-9);
+});
+
+test('prices match the published list, cache reads included', () => {
+  const perM = (model, prompt) => {
+    const p = priceFor(model, prompt);
+    return [p.input, p.write5m, p.write1h, p.read, p.output].map((x) => Number((x * 1e6).toFixed(4)));
+  };
+  assert.deepEqual(perM('claude-fable-5-2'), [8, 10, 16, 0.2, 40]);
+  assert.deepEqual(perM('claude-opus-5-6'), [4, 5, 8, 0.2, 20]);
+  assert.deepEqual(perM('claude-opus-5'), [5, 6.25, 10, 0.5, 25]);
+  assert.deepEqual(perM('claude-sonnet-5-6'), [2, 2.5, 4, 0.1, 10]);
+  assert.deepEqual(perM('claude-sonnet-5-5'), [2, 2.5, 4, 0.1, 10]);
+  assert.deepEqual(perM('claude-haiku-5-5', 100000), [0.1, 0.125, 0.2, 0.01, 0.5]);
+  assert.deepEqual(perM('claude-haiku-5-5', 100001), [0.5, 0.625, 1, 0.05, 2.5]);
+});
+
+test('a new version never borrows an older price', () => {
+  for (const m of ['claude-opus-5-7', 'claude-opus-6', 'claude-opus-9', 'claude-opus-4-1-turbo', 'claude-fable-5-3', 'gpt-5.6-sol', '', undefined, 'constructor'])
+    assert.equal(priceFor(m), null, String(m));
+  for (const m of ['gpt-6.4-astra', 'gpt-6.3-astra-law', 'gpt-5.4-ultra', 'claude-opus-5-6', 'toString']) assert.equal(priceForOpenAI(m), null, m);
+});
+
+test('the same model is recognised under the names other tools give it', () => {
+  for (const m of ['claude-opus-4-5', 'claude-opus-4-5-20251101', 'claude-opus-4-5@20251101', 'us.anthropic.claude-opus-4-5-20251101-v1:0', 'anthropic.claude-opus-4-5', 'anthropic/claude-opus-4-5', 'claude-opus-4-5[1m]'])
+    assert.equal(priceFor(m)?.model, 'claude-opus-4-5', m);
+  assert.equal(priceFor('claude-opus-4-20250514').model, 'claude-opus-4');
+  assert.equal(priceFor('claude-3-5-haiku-latest').model, 'claude-3-5-haiku');
+  assert.equal(priceForOpenAI('gpt-5.4-2026-03-05').model, 'gpt-5.4');
+});
+
+test('calls on a model without a known price are left out and named', () => {
+  const known = parseTranscript(MAIN, '/x/m.jsonl');
+  const unknown = parseTranscript(
+    [line({ t: min(0), id: 'n1', model: 'claude-opus-9', w1h: 100000 }), line({ t: min(200), id: 'n2', model: 'claude-opus-9', w1h: 100000 })].join('\n'),
+    '/x/n.jsonl',
+  );
+  const alone = analyze([known]);
+  const both = analyze([known, unknown]);
+  assert.deepEqual(both.totals.unknownModels, ['claude-opus-9']);
+  assert.equal(both.totals.unpricedCalls, 2);
+  assert.equal(both.totals.calls, alone.totals.calls);
+  assert.equal(both.totals.cacheSpend, alone.totals.cacheSpend);
+  assert.deepEqual(both.idle, alone.idle);
+
+  const dir = mkdtempSync(join(tmpdir(), 'ww-'));
+  mkdirSync(join(dir, 'p'));
+  writeFileSync(join(dir, 'p', 'a.jsonl'), line({ t: min(0), id: 'n1', model: 'claude-opus-9', w1h: 100000 }));
+  const bin = fileURLToPath(new URL('../bin/warm-window.js', import.meta.url));
+  const text = execFileSync(process.execPath, [bin, 'scan', '--dir', dir], { env: { ...process.env, NO_COLOR: '1' } }).toString();
+  assert.match(text, /Unknown price: claude-opus-9/);
+  assert.doesNotMatch(text, /None of your long conversations went cold/);
 });
 
 test('CLI scan works end to end on a folder', () => {
@@ -271,7 +349,8 @@ test('codex: subagent threads are detected', () => {
 test('codex: unknown models are reported, never guessed', () => {
   assert.equal(priceForOpenAI('llama-99'), null);
   assert.equal(priceForOpenAI('gpt-5.4-mini').model, 'gpt-5.4-mini');
-  assert.equal(priceForOpenAI('gpt-5.1-codex').model, 'gpt-5.1');
+  assert.equal(priceForOpenAI('gpt-5.1-codex').model, 'gpt-5.1-codex');
+  assert.equal(priceForOpenAI('gpt-5.1-codex-mini').input * 1e6, 0.25); // not the full-size price
   const r = analyzeCodex([codexLines(ctx('llama-99'), rec(0, 'a', 100, 0))]);
   assert.deepEqual(r.totals.unknownModels, ['llama-99']);
   assert.equal(r.totals.spend, 0);

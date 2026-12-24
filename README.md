@@ -38,21 +38,21 @@ But the cache doesn't last. How long it survives depends on the model and server
 
 **Your dashboard says everything is fine.** A typical heavy user sees a 95–98% cache hit rate and assumes caching is working. But hit rate counts tokens, not money. The few misses are the most expensive moments in your bill, and no existing tool reports them separately.
 
-Here's a real example from the author's own Claude Code logs (the three months still on disk). The same problem showed up on Codex, at $205 or 22.7% of estimated spend.
+Here's a real example from the author's own Claude Code logs (August 3 to November 6, 2026, measured again on December 24 with corrected prices). The same problem showed up on Codex, at $205 or 22.7% of estimated spend.
 
 | | |
 |---|---|
 | Cache hit rate | **97.9%**, looks perfect |
-| Times a long conversation went cold and was re-cached | **363** |
-| Cost of those re-caches above a warm cache (the idle tax) | **$463, 14.9% of all cache spend** |
-| Share of all cache writes that were just re-caching after a gap | **36.1%** |
+| Times a long conversation went cold and was re-cached | **340** |
+| Cost of those re-caches above a warm cache (the idle tax) | **$428, 14.6% of all cache spend** |
+| Share of all cache writes that were just re-caching after a gap | **35.4%** |
 
 On Claude Code it happened in two ways, and both surprised us:
 
 1. **You take a break.** Lunch, a meeting, overnight. The 1-hour cache dies and the next message re-caches everything.
-2. **A subagent waits.** Subagents use the 5-minute cache by default. If one waits more than 5 minutes on a slow build or test run, its whole conversation is re-cached. In the data above, this was **45% of the idle tax**, and invisible from the main session.
+2. **A subagent waits.** Subagents use the 5-minute cache by default. If one waits more than 5 minutes on a slow build or test run, its whole conversation is re-cached. In the data above, this was **46% of the idle tax**, and invisible from the main session.
 
-**The obvious fix may not help.** The 1-hour cache is the only setting that reaches subagents, but every subagent write then costs 2x instead of 1.25x, including the many that never wait. On the history above it **cost $13 more** overall, and it lost $56 in the most recent month. Choosing projects to turn it on for didn't help either: that didn't hold up on later data. You can't tell which fix is right without replaying your own pattern of breaks, and that's what this tool does.
+**The obvious fix may not help.** The 1-hour cache is the only setting that reaches subagents, but every subagent write then costs 2x instead of 1.25x, including the many that never wait. On the history above it **cost $7 more** overall, and it lost $34 in the last 30 days of it. Choosing projects to turn it on for didn't help either: that didn't hold up on later data. You can't tell which fix is right without replaying your own pattern of breaks, and that's what this tool does.
 
 **Nothing else does this.** Provider dashboards show hit rate and spend. Observability tools (Langfuse, Helicone and others) show per-request cost. Claude Code's compaction triggers on how *full* the context is, never on *how long you've been gone*. No tool connects "you stepped away" to "you paid to re-cache", and none tests a fix against your own history before you commit to it.
 
@@ -67,8 +67,8 @@ The idea is the same for every model: find the long gaps, see what had to be rep
 ```
 
 1. **Read your logs.** Claude Code saves each session and each subagent as a `.jsonl` file under `~/.claude/projects`. Every model reply in them records token usage: how much was read from cache, how much was written, and whether the write used the 5-minute or 1-hour cache. `warm-window` reads only those numbers and timestamps.
-2. **Find the cold returns.** Each session and subagent has its own cache, so they're analyzed separately. A **cold return** is a pause longer than 5 minutes, followed by a large cache write (≥ 20k tokens), where cache reads fell below half of the previous context: the conversation had to be re-cached from scratch. A large write on top of a healthy cache read is just new content, so it doesn't count.
-3. **Price them.** Each re-cache is priced at that model's list price (Opus, Sonnet, Haiku, Fable; with 5-minute or 1-hour write rates). The **idle tax** is what you paid minus what the same tokens would have cost as a cheap cache read if the cache had still been warm.
+2. **Find the cold returns.** Each session and subagent has its own cache, so they're analyzed separately. A **cold return** is a pause longer than 5 minutes, followed by at least 20k tokens of the conversation written to the cache again, where cache reads fell below half of the previous context. Only tokens that were already in the conversation count. New content on that turn, such as a file you paste in, would cost the same either way.
+3. **Price them.** Each re-cache is priced at that exact model's list price, with 5-minute or 1-hour write rates. A model it has no price for is named in the report and left out of the totals, never priced as a similar one. The **idle tax** is what you paid minus what the same tokens would have cost as a cheap cache read if the cache had still been warm.
 4. **Replay the fixes.** Every gap in your history is re-run under each strategy below, and the costs are compared side by side.
 
 ### The strategies it compares
@@ -87,32 +87,32 @@ The idea is the same for every model: find the long gaps, see what had to be rep
 ```
   THE RECEIPT
   Cache hit rate          97.9% (looks great, hides the expensive moments)
-  Cache spend (est.)      $3100 = $1767 reads + $1333 writes
-  Cold returns            363 times a conversation resumed after its cache expired (~182k tokens re-cached each)
-    you took a break       178 · $256 idle tax
-    a subagent waited      185 · $208 idle tax (slow tool, 5-min cache)
-  Re-cached after gaps    65.9M tokens = 36.1% of all cache writes
-  Idle tax                $463 = 14.9% of cache spend, extra paid vs. a warm cache
+  Cache spend (est.)      $2933 = $1672 reads + $1260 writes
+  Cold returns            340 times a conversation resumed after its cache expired (~178k tokens re-cached each)
+    you took a break       172 · $232 idle tax
+    a subagent waited      168 · $196 idle tax (slow tool, 5-min cache)
+  Re-cached after gaps    60.5M tokens = 35.4% of all cache writes
+  Idle tax                $428 = 14.6% of cache spend, extra paid vs. a warm cache
 
   HOW LONG THE GAPS WERE  (you / subagent)
-  5-15 min    ████████████████████████    1 / 165  · $193
-  15-60 min   ██░░░░░░░░░░░░░░░░░░░░░░    1 / 16   · $22.93
-  1-4 h       ████████████░░░░░░░░░░░░   83 / 2    · $111
-  4-24 h      ██████████░░░░░░░░░░░░░░   65 / 1    · $95.59
-  > 1 day     ████░░░░░░░░░░░░░░░░░░░░   28 / 1    · $54.37
+  5-15 min    ████████████████████████    1 / 149  · $182
+  15-60 min   ███░░░░░░░░░░░░░░░░░░░░░    1 / 16   · $22.80
+  1-4 h       ████████████░░░░░░░░░░░░   77 / 1    · $92.34
+  4-24 h      ███████████░░░░░░░░░░░░░   66 / 1    · $90.58
+  > 1 day     ████░░░░░░░░░░░░░░░░░░░░   27 / 1    · $52.65
 
-  WHAT EACH FIX WOULD HAVE COST  (same 1168 gaps, cache cost around them)
-  What you did                                                         $492  baseline
-  Force 1-hour cache everywhere (ENABLE_PROMPT_CACHING_1H)             $505  costs $13.16 more
-  Compact right before the cache expires                               $413  saves $79.18 (16.1%)
-  Keep warm up to 240 min, then let it expire                          $424  saves $68.27 (13.9%)
-  Keep warm up to 240 min, then compact (Warm Window)                  $387  saves $105 (21.4%)
-  Best possible (hindsight, not achievable)                            $278  saves $214 (43.4%)
+  WHAT EACH FIX WOULD HAVE COST  (same 1105 gaps, cache cost around them)
+  What you did                                                         $459  baseline
+  Force 1-hour cache everywhere (ENABLE_PROMPT_CACHING_1H)             $466  costs $7.18 more
+  Compact right before the cache expires                               $401  saves $57.95 (12.6%)
+  Keep warm up to 240 min, then let it expire                          $405  saves $53.53 (11.7%)
+  Keep warm up to 240 min, then compact (Warm Window)                  $375  saves $83.80 (18.3%)
+  Best possible (hindsight, not achievable)                            $268  saves $191 (41.6%)
 ```
 
 The full report also lists which projects the idle tax came from (folder names only), what you can do about it today, and a one-line receipt you can share.
 
-**How to read it:** in this history, most subagent misses were 5–15 minute waits, and most of the user's own misses were 1–24 hour breaks. Nothing outside a running subagent can ping or compact it, so those strategies only count main sessions, and they also pay for sessions you never came back to. Warm Window would have saved about 21%. With *K* tuned only on the first two months and scored on the unseen last month, it saved 19%. That's a real but modest saving, not a way to erase the idle tax.
+**How to read it:** in this history, most subagent misses were 5–15 minute waits, and most of the user's own misses were 1–24 hour breaks. Nothing outside a running subagent can ping or compact it, so those strategies only count main sessions, and they also pay for sessions you never came back to. Warm Window would have saved about 18%. With *K* tuned only on the earlier logs and scored on the unseen last 30 days, it saved 14%. That's a real but modest saving, not a way to erase the idle tax.
 
 ## Does it work for real?
 
@@ -224,7 +224,7 @@ npx github:Shoberman2/warm-window scan [options]
 
 ## Limits and honesty
 
-- **Estimates, not a bill.** Costs use Anthropic API list prices. On a Pro or Max plan you pay in usage limits instead of dollars, but the proportions are the same: an idle re-cache burns limit just like it burns money.
+- **Estimates, not a bill.** Costs use Anthropic API list prices, checked on December 24, 2026, and apply today's price to older calls. On a Pro or Max plan you pay in usage limits instead of dollars, but the proportions are the same: an idle re-cache burns limit just like it burns money.
 - **An upper bound.** Some cold returns are deliberate fresh starts that would have happened anyway.
 - **Simulations are simplified.** They assume the conversation would otherwise have gone the same way, assume a 10k-token summary (`--summary`) plus 27k tokens of system prompt re-cached after compacting, and ignore that compaction also makes later turns cheaper.
 - **Compaction loses information.** The cost model doesn't yet measure what a summary forgets. That's on the roadmap.
@@ -250,7 +250,7 @@ This first version only measures. What gets built next depends on whether people
 ```
 git clone https://github.com/Shoberman2/warm-window
 cd warm-window
-npm test                 # 43 tests, no dependencies to install
+npm test                 # 48 tests, no dependencies to install
 node bin/warm-window.js scan
 ```
 

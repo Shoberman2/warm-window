@@ -8,7 +8,7 @@
 import { priceFor } from './pricing.js';
 
 export const DEFAULTS = {
-  minWrite: 20000, // a cache write at least this big after a gap counts as a full re-cache
+  minWrite: 20000, // re-caching at least this much of the conversation after a gap counts as a cold return
   minGapMin: 5, // shortest gap that can expire a cache (5-minute TTL)
   summaryTokens: 10000, // size of a compaction summary
   prefixTokens: 27000, // system prompt + tools re-cached after a compaction (measured live on Claude Code)
@@ -22,6 +22,8 @@ const BUCKETS = [
   ['4-24 h', 240, 1440],
   ['> 1 day', 1440, Infinity],
 ];
+
+const promptOf = (c) => c.read + c.write + c.input;
 
 function writeCost(c, p) {
   return c.w5m * p.write5m + c.w1h * p.write1h;
@@ -51,6 +53,7 @@ export function analyze(streams, opts = {}) {
     firstT: Infinity,
     lastT: 0,
     unknownModels: new Set(),
+    unpricedCalls: 0, // calls on those models, left out of every number except the dates
   };
 
   const events = []; // idle returns
@@ -61,8 +64,16 @@ export function analyze(streams, opts = {}) {
     let ttl = 5;
     let prev = null;
     for (const c of s.calls) {
-      const p = priceFor(c.model);
-      if (!p.exact && c.model) totals.unknownModels.add(c.model);
+      totals.firstT = Math.min(totals.firstT, c.t);
+      totals.lastT = Math.max(totals.lastT, c.t);
+      const p = priceFor(c.model, promptOf(c));
+      if (!p) {
+        totals.unknownModels.add(c.model || '(no model name)');
+        totals.unpricedCalls++;
+        ttl = ttlAfter(c, ttl);
+        prev = c;
+        continue;
+      }
       totals.calls++;
       totals.readTokens += c.read;
       totals.writeTokens += c.write;
@@ -70,24 +81,31 @@ export function analyze(streams, opts = {}) {
       totals.write1hTokens += c.w1h;
       totals.readCost += c.read * p.read;
       totals.writeCost += writeCost(c, p);
-      totals.firstT = Math.min(totals.firstT, c.t);
-      totals.lastT = Math.max(totals.lastT, c.t);
 
       if (prev) {
         const g = (c.t - prev.t) / 60000;
         if (g >= 4) {
-          const ctx = c.read + c.write + c.input;
-          // Cold = big write AND reads collapsed. A big write on top of a healthy read is just new content.
-          const prevCtx = prev.read + prev.write + prev.input;
-          const missed = c.write >= o.minWrite && g > o.minGapMin && c.read < 0.5 * prevCtx;
+          const ctx = promptOf(c);
+          const prevCtx = promptOf(prev);
+          // Tokens that were already in the conversation and had to be written again. The rest of the
+          // write is new content on this turn. It costs the same either way, so it isn't idle tax.
+          const again = Math.min(c.write, Math.max(0, prevCtx - c.read));
+          // Cold = a lot written again AND reads collapsed. A big write on top of a healthy read is just new content.
+          const missed = again >= o.minWrite && g > o.minGapMin && c.read < 0.5 * prevCtx;
+          const actual = writeCost(c, p);
+          const redone = missed ? again : 0;
+          const redoneCost = missed ? actual * (redone / c.write) : 0;
           const gap = {
             g,
             ttl,
             ctx,
             missed,
-            write: c.write,
+            redone,
+            redoneCost,
+            fresh: c.write - redone,
+            freshCost: actual - redoneCost, // paid whatever you do about the gap
             w5m: c.w5m,
-            actual: writeCost(c, p),
+            actual,
             p,
             project: s.project,
             kind: s.kind || 'main',
@@ -102,20 +120,22 @@ export function analyze(streams, opts = {}) {
     }
     // A main session that ended. Nothing can know you won't return, so a live policy keeps paying.
     if (prev && s.kind !== 'subagent') {
-      const ctx = prev.read + prev.write + prev.input;
-      if (ctx >= o.minWrite) ends.push({ t: prev.t, ttl, ctx, p: priceFor(prev.model) });
+      const ctx = promptOf(prev);
+      const p = priceFor(prev.model, ctx);
+      if (p && ctx >= o.minWrite) ends.push({ t: prev.t, ttl, ctx, p });
     }
   }
   const scanEnd = totals.lastT;
 
   // ---- idle tax: what the idle re-caches cost, minus what they'd cost as warm cache reads
+  const taxOf = (e) => e.redoneCost - e.redone * e.p.read;
   let idleWriteTokens = 0;
   let idleCost = 0;
   let idleTax = 0;
   for (const e of events) {
-    idleWriteTokens += e.write;
-    idleCost += e.actual;
-    idleTax += e.actual - e.write * e.p.read;
+    idleWriteTokens += e.redone;
+    idleCost += e.redoneCost;
+    idleTax += taxOf(e);
   }
 
   const buckets = BUCKETS.map(([label, lo, hi]) => {
@@ -125,8 +145,8 @@ export function analyze(streams, opts = {}) {
       events: inB.length,
       main: inB.filter((e) => e.kind === 'main').length,
       subagent: inB.filter((e) => e.kind === 'subagent').length,
-      tokens: inB.reduce((a, e) => a + e.write, 0),
-      cost: inB.reduce((a, e) => a + e.actual, 0),
+      tokens: inB.reduce((a, e) => a + e.redone, 0),
+      cost: inB.reduce((a, e) => a + e.redoneCost, 0),
     };
   });
 
@@ -153,7 +173,9 @@ export function analyze(streams, opts = {}) {
   const pingEvery = (ttl) => (ttl >= 60 ? 55 : 4.5);
   const compactAt = (ttl) => (ttl >= 60 ? 55 : 4);
   const summaryWrite = (gp) => (S + PREFIX) * (gp.ttl >= 60 ? gp.p.write1h : gp.p.write5m);
-  const compactCost = (gp) => gp.ctx * gp.p.read + S * gp.p.output + summaryWrite(gp);
+  const compactCost = (gp) => gp.ctx * gp.p.read + S * gp.p.output + summaryWrite(gp) + gp.freshCost;
+  // The same return with the cache still warm: a cheap read instead of a re-cache.
+  const warmCost = (gp) => gp.redone * gp.p.read + gp.freshCost;
 
   // Nothing outside a running subagent can ping or compact it. Only a longer TTL reaches it.
   const untouchable = (gp) => gp.kind === 'subagent';
@@ -164,8 +186,8 @@ export function analyze(streams, opts = {}) {
   function policyTtl1h() {
     let cost = 0;
     for (const gp of gaps) {
-      if (gp.missed && gp.g <= 60) cost += gp.write * gp.p.read;
-      else if (gp.missed) cost += gp.write * gp.p.write1h;
+      if (gp.missed && gp.g <= 60) cost += gp.redone * gp.p.read + gp.fresh * gp.p.write1h;
+      else if (gp.missed) cost += (gp.redone + gp.fresh) * gp.p.write1h;
       else cost += gp.actual;
     }
     // Every 5-minute write anywhere now costs the 1-hour rate.
@@ -173,8 +195,8 @@ export function analyze(streams, opts = {}) {
     for (const s of streams)
       for (const c of s.calls) {
         if (!c.w5m) continue;
-        const p = priceFor(c.model);
-        surcharge += c.w5m * (p.write1h - p.write5m);
+        const p = priceFor(c.model, promptOf(c));
+        if (p) surcharge += c.w5m * (p.write1h - p.write5m);
       }
     // Cold returns were already repriced above, so they don't pay the surcharge again.
     for (const gp of gaps) if (gp.missed) surcharge -= gp.w5m * (gp.p.write1h - gp.p.write5m);
@@ -217,7 +239,7 @@ export function analyze(streams, opts = {}) {
       pings += n;
       cost += n * gp.ctx * gp.p.read;
       if (gp.g <= K) {
-        cost += gp.missed ? gp.write * gp.p.read : gp.actual;
+        cost += warmCost(gp);
       } else if (thenCompact) {
         cost += compactCost(gp);
         compactions++;
@@ -243,8 +265,7 @@ export function analyze(streams, opts = {}) {
         continue;
       }
       const warm =
-        Math.floor(gp.g / pingEvery(gp.ttl)) * gp.ctx * gp.p.read +
-        (gp.missed ? gp.write * gp.p.read : gp.actual);
+        Math.floor(gp.g / pingEvery(gp.ttl)) * gp.ctx * gp.p.read + warmCost(gp);
       cost += Math.min(gp.actual, warm, compactCost(gp));
     }
     return { cost };
@@ -284,8 +305,8 @@ export function analyze(streams, opts = {}) {
     const k = e.project || '(unknown)';
     const r = byProject.get(k) || { project: k, events: 0, tax: 0, tokens: 0 };
     r.events++;
-    r.tax += e.actual - e.write * e.p.read;
-    r.tokens += e.write;
+    r.tax += taxOf(e);
+    r.tokens += e.redone;
     byProject.set(k, r);
   }
 
@@ -294,8 +315,8 @@ export function analyze(streams, opts = {}) {
     const ev = events.filter((e) => e.kind === k);
     byKind[k] = {
       events: ev.length,
-      tokens: ev.reduce((a, e) => a + e.write, 0),
-      tax: ev.reduce((a, e) => a + e.actual - e.write * e.p.read, 0),
+      tokens: ev.reduce((a, e) => a + e.redone, 0),
+      tax: ev.reduce((a, e) => a + taxOf(e), 0),
     };
   }
 

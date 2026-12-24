@@ -1,15 +1,21 @@
-// List prices in USD per million tokens (Anthropic first-party API, cached 2026-10).
+// List prices in USD per million tokens (Anthropic first-party API).
+// Source: https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-24.
 // `read` is the cache-read price. Cache writes are a multiple of `input`:
 // 1.25x for the 5-minute TTL and 2x for the 1-hour TTL.
-// These are estimates for comparison. Check https://claude.com/pricing for current rates.
+// Every model is listed by its exact name. A new version often has a new price, so an
+// unlisted one is reported as unknown instead of borrowing a neighbour's.
 
 export const WRITE_5M_MULT = 1.25;
 export const WRITE_1H_MULT = 2.0;
 
 const PRICES = {
+  'claude-fable-5-2': { input: 8, output: 40, read: 0.2 },
+  'claude-mythos-5-2': { input: 8, output: 40, read: 0.2 },
   'claude-fable-5-1': { input: 10, output: 50, read: 0.25 },
   'claude-mythos-5-1': { input: 10, output: 50, read: 0.25 },
   'claude-fable-5': { input: 10, output: 50, read: 1.0 },
+  'claude-mythos-5': { input: 10, output: 50, read: 1.0 },
+  'claude-opus-5-6': { input: 4, output: 20, read: 0.2 },
   'claude-opus-5-5': { input: 4, output: 20, read: 0.2 },
   'claude-opus-5': { input: 5, output: 25, read: 0.5 },
   'claude-opus-4-8': { input: 5, output: 25, read: 0.5 },
@@ -18,46 +24,48 @@ const PRICES = {
   'claude-opus-4-5': { input: 5, output: 25, read: 0.5 },
   'claude-opus-4-1': { input: 15, output: 75, read: 1.5 },
   'claude-opus-4': { input: 15, output: 75, read: 1.5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, read: 0.2 },
+  'claude-sonnet-5-6': { input: 2, output: 10, read: 0.1 },
+  'claude-sonnet-5-5': { input: 2, output: 10, read: 0.1 },
   'claude-sonnet-5': { input: 2, output: 10, read: 0.2 },
   'claude-sonnet-4-6': { input: 3, output: 15, read: 0.3 },
   'claude-sonnet-4-5': { input: 3, output: 15, read: 0.3 },
   'claude-sonnet-4': { input: 3, output: 15, read: 0.3 },
-  'claude-haiku-5-5': { input: 0.1, output: 0.5, read: 0.01 },
+  // Haiku 5.5 costs five times as much once the prompt passes 100,000 tokens.
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, read: 0.01, longOver: 100000, long: { input: 0.5, output: 2.5, read: 0.05 } },
   'claude-haiku-4-5': { input: 1, output: 5, read: 0.1 },
   'claude-3-5-haiku': { input: 0.8, output: 4, read: 0.08 },
 };
 
-const FAMILY_FALLBACK = {
-  fable: 'claude-fable-5-1',
-  mythos: 'claude-mythos-5-1',
-  opus: 'claude-opus-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  haiku: 'claude-haiku-5-5',
-};
+// Anthropic's own second names for the same models.
+const CLAUDE_ALIASES = { 'claude-opus-4-0': 'claude-opus-4', 'claude-sonnet-4-0': 'claude-sonnet-4' };
 
-const DEFAULT_MODEL = 'claude-opus-5-5';
+/** The plain model name, without the date, cloud or context-size decorations different tools add. */
+function plainName(model) {
+  return String(model || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^.*\//, '') // "anthropic/claude-..."
+    .replace(/^(?:[a-z-]+\.)?anthropic\./, '') // Bedrock: "us.anthropic.claude-..."
+    .replace(/\[1m\]$/, '')
+    .replace(/-v\d+(?::\d+)?$/, '') // Bedrock: "...-v1:0"
+    .replace(/-latest$/, '')
+    .replace(/[-@]\d{8}$/, '') // "-20251101", or "@20251101" on Google Cloud
+    .replace(/-\d{4}-\d{2}-\d{2}$/, ''); // OpenAI: "-2026-01-31"
+}
 
-/** Returns { input, output, read, write5m, write1h, model, exact } in USD per token. */
-export function priceFor(model) {
-  const id = String(model || '').toLowerCase().replace(/-\d{8}$/, '');
-  let key = PRICES[id] ? id : null;
-  if (!key) {
-    // Longest known prefix wins, e.g. "claude-opus-4-1-xyz" -> "claude-opus-4-1".
-    key = Object.keys(PRICES)
-      .filter((k) => id.startsWith(k))
-      .sort((a, b) => b.length - a.length)[0] || null;
-  }
-  const exact = Boolean(key);
-  if (!key) {
-    const fam = Object.keys(FAMILY_FALLBACK).find((f) => id.includes(f));
-    key = fam ? FAMILY_FALLBACK[fam] : DEFAULT_MODEL;
-  }
-  const p = PRICES[key];
+/**
+ * Per-token prices for a Claude model, or null if we don't know it. We never guess a price.
+ * `promptTokens` is the whole prompt (cached or not), for models that charge more for long ones.
+ */
+export function priceFor(model, promptTokens = 0) {
+  const id = plainName(model);
+  const name = CLAUDE_ALIASES[id] || id;
+  if (!Object.hasOwn(PRICES, name)) return null;
+  const row = PRICES[name];
+  const p = row.long && promptTokens > row.longOver ? row.long : row;
   const M = 1e6;
   return {
-    model: key,
-    exact,
+    model: name,
     input: p.input / M,
     output: p.output / M,
     read: p.read / M,
@@ -68,14 +76,17 @@ export function priceFor(model) {
 
 // OpenAI list prices per 1M tokens: [input, cached read, 30-minute cache write, output].
 // Standard tier, short context. No write price = no separate write charge on that model.
-// Source: developers.openai.com/api/docs/pricing, checked 2026-11-05.
+// Source: developers.openai.com/api/docs/pricing and each model's own page, checked 2026-12-24.
 const OPENAI = {
+  'gpt-6.3-astra': [8, 0.4, 10, 40],
+  'gpt-6.2-astra': [8, 0.4, 10, 40],
   'gpt-6-astra': [10, 1, 12.5, 50],
+  'gpt-6.2-sol': [2, 0.1, 2.5, 10],
   'gpt-6.1-sol': [2, 0.1, 2.5, 10],
+  'gpt-6-sol': [2, 0.2, 2.5, 10],
   'gpt-6.1-terra': [1, 0.05, 1.25, 5],
   'gpt-6-luna': [0.1, 0.01, 0.125, 0.5],
-  'gpt-6-sol': [2, 0.2, 2.5, 10],
-  'gpt-5.6-sol': [4, 0.4, 5, 20],
+  'gpt-5.6-sol': [5, 0.5, 6.25, 30],
   'gpt-5.6-terra': [2, 0.2, 2.5, 12],
   'gpt-5.6-luna': [0.2, 0.02, 0.25, 1.2],
   'gpt-5.5': [5, 0.5, 5, 30],
@@ -84,20 +95,25 @@ const OPENAI = {
   'gpt-5.4-pro': [30, 30, 30, 180],
   'gpt-5.4-mini': [0.75, 0.075, 0.75, 4.5],
   'gpt-5.4-nano': [0.2, 0.02, 0.2, 1.25],
+  'gpt-5.3-codex': [1.75, 0.175, 1.75, 14],
   'gpt-5.2': [1.75, 0.175, 1.75, 14],
+  'gpt-5.2-codex': [1.75, 0.175, 1.75, 14],
   'gpt-5.2-pro': [21, 21, 21, 168],
   'gpt-5.1': [1.25, 0.125, 1.25, 10],
+  'gpt-5.1-codex': [1.25, 0.125, 1.25, 10],
+  'gpt-5.1-codex-max': [1.25, 0.125, 1.25, 10],
+  'gpt-5.1-codex-mini': [0.25, 0.025, 0.25, 2],
   'gpt-5': [1.25, 0.125, 1.25, 10],
+  'gpt-5-codex': [1.25, 0.125, 1.25, 10],
   'gpt-5-mini': [0.25, 0.025, 0.25, 2],
   'gpt-5-nano': [0.05, 0.005, 0.05, 0.4],
   'gpt-5-pro': [15, 15, 15, 120],
 };
-const OPENAI_NAMES = Object.keys(OPENAI).sort((a, b) => b.length - a.length);
 
 /** Per-token prices for an OpenAI model, or null if we don't know it. We never guess a price. */
 export function priceForOpenAI(model) {
-  const name = OPENAI_NAMES.find((n) => model === n || model.startsWith(`${n}-`));
-  if (!name) return null;
+  const name = plainName(model);
+  if (!Object.hasOwn(OPENAI, name)) return null;
   const [input, read, write, output] = OPENAI[name].map((x) => x / 1e6);
   return { model: name, input, read, write, output };
 }
