@@ -35,10 +35,29 @@ function bar(frac, width = 24) {
   return '█'.repeat(n) + dim('░'.repeat(width - n));
 }
 
+const callsLine = (t) =>
+  t.calls ? `${t.calls.toLocaleString()} model calls · ${t.streams} sessions & subagents · ${day(t.firstT)} → ${day(t.lastT)}` : 'No calls it can price';
+
+/** Names the models it has no price for, so a missing cost is never mistaken for a small one. */
+function unpricedNote(t) {
+  if (!t.unpricedCalls) return [];
+  const n = t.unpricedCalls;
+  return [
+    yellow(`  Unknown price: ${t.unknownModels.join(', ')}`),
+    dim(`  ${n.toLocaleString()} ${n === 1 ? 'call is' : 'calls are'} left out of every number below, not guessed.`),
+  ];
+}
+
+// A receipt gets shared on its own, so it says when part of the history is missing from it.
+const partial = (t) => (t.unpricedCalls ? ', priced calls only' : '');
+
+const noReceipt = (what, t) => `No ${what} receipt: no known price for ${t.unknownModels.join(', ')}.`;
+
 export function receiptLine(r) {
+  if (!r.totals.calls && r.totals.unpricedCalls) return noReceipt('Claude Code', r.totals);
   return `My Claude Code idle tax: ${usd(r.idle.tax)} across ${r.idle.events} cold returns (${pct(
     r.idle.shareOfCacheSpend,
-  )} of cache spend). Check yours: ${RUN} scan`;
+  )} of cache spend${partial(r.totals)}). Check yours: ${RUN} scan`;
 }
 
 export function renderReport(r, { showPaths = false, top = 5 } = {}) {
@@ -50,9 +69,10 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
   L.push(bold('  warm-window') + dim('  ·  your Claude Code idle tax'));
   L.push(
     dim(
-      `  ${t.calls.toLocaleString()} model calls · ${t.streams} sessions & subagents · ${day(t.firstT)} → ${day(t.lastT)}`,
+      `  ${callsLine(t)}`,
     ),
   );
+  L.push(...unpricedNote(t));
   L.push('');
 
   // ---- receipt
@@ -69,10 +89,14 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
   L.push('');
 
   if (I.events === 0) {
-    L.push(green('  No idle tax found.') + ' None of your long conversations went cold and had to be re-cached.');
-    L.push(dim('  Nothing to fix. Run this again after a few weeks of longer sessions.'));
+    if (t.unpricedCalls) {
+      L.push(green('  No idle tax found') + ' in the calls it could price.');
+    } else {
+      L.push(green('  No idle tax found.') + ' None of your long conversations went cold and had to be re-cached.');
+      L.push(dim('  Nothing to fix. Run this again after a few weeks of longer sessions.'));
+    }
     L.push('');
-    L.push(dim(`  A "cold return" = a cache write ≥ ${tok(r.options.minWrite)} tokens after a gap > ${r.options.minGapMin} min. Nothing was sent anywhere.`));
+    L.push(dim(`  A "cold return" = at least ${tok(r.options.minWrite)} tokens of the conversation cached again after a gap > ${r.options.minGapMin} min, where cache reads fell below half the prior context. Nothing was sent anywhere.`));
     L.push('');
     return L.join('\n');
   }
@@ -131,21 +155,21 @@ export function renderReport(r, { showPaths = false, top = 5 } = {}) {
   L.push(
     dim(
       `  Estimates at Anthropic API list prices. On a Pro/Max plan you pay in usage limits, not dollars, but the proportions hold.\n` +
-        `  A "cold return" = a cache write ≥ ${tok(r.options.minWrite)} tokens after a gap > ${r.options.minGapMin} min, where cache reads fell below half the prior context. Some may be deliberate fresh starts.\n` +
+        `  A "cold return" = at least ${tok(r.options.minWrite)} tokens of the conversation cached again after a gap > ${r.options.minGapMin} min, where cache reads fell below half the prior context. Some may be deliberate fresh starts.\n` +
         `  Simulations assume a ${tok(r.options.summaryTokens)}-token summary plus ${tok(r.options.prefixTokens)} tokens of system prompt re-cached after compacting, and ignore that compaction also makes later turns cheaper.\n` +
         `  Compact and keep-warm apply to main sessions only: nothing can ping a subagent while it waits.\n` +
         `  Keep-warm pings may count against plan usage limits. Nothing was sent anywhere: this ran entirely on your machine.`,
     ),
   );
-  if (t.unknownModels.length) L.push(dim(`  Priced by family fallback: ${t.unknownModels.join(', ')}`));
   L.push('');
   return L.join('\n');
 }
 
 export function codexReceiptLine(r) {
+  if (!r.totals.calls && r.totals.unpricedCalls) return noReceipt('Codex', r.totals);
   return `My Codex idle tax: ${usd(r.idle.tax)} across ${r.idle.events} cold returns (${pct(
     r.idle.shareOfSpend,
-  )} of spend). Check yours: ${RUN} scan`;
+  )} of spend${partial(r.totals)}). Check yours: ${RUN} scan`;
 }
 
 export function renderCodexReport(r, { showPaths = false, top = 5 } = {}) {
@@ -154,7 +178,8 @@ export function renderCodexReport(r, { showPaths = false, top = 5 } = {}) {
   const I = r.idle;
   L.push('');
   L.push(bold('  warm-window') + dim('  ·  your Codex idle tax (measuring only)'));
-  L.push(dim(`  ${t.calls.toLocaleString()} model calls · ${t.streams} sessions & subagents · ${day(t.firstT)} → ${day(t.lastT)}`));
+  L.push(dim(`  ${callsLine(t)}`));
+  L.push(...unpricedNote(t));
   L.push('');
   L.push(bold('  THE RECEIPT'));
   L.push(`  Cache hit rate          ${pct(t.hitRate)}`);
@@ -178,11 +203,10 @@ export function renderCodexReport(r, { showPaths = false, top = 5 } = {}) {
     }
     L.push('');
   } else {
-    L.push(green('  No idle tax found.'));
+    L.push(green('  No idle tax found') + (t.unpricedCalls ? ' in the calls it could price.' : '.'));
     L.push('');
   }
   L.push(dim(`  Estimates at OpenAI API list prices. On a ChatGPT plan you pay in usage limits, not dollars.\n  Fix simulations aren't available for Codex yet. Long-context pricing isn't modeled, so very large sessions may cost more.`));
-  if (t.unknownModels.length) L.push(dim(`  Not priced (unknown model): ${t.unknownModels.join(', ')}`));
   L.push('');
   return L.join('\n');
 }

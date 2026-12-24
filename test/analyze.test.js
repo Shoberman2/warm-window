@@ -69,9 +69,10 @@ test('idle tax = re-cache cost minus warm read cost', () => {
   assert.equal(r.idle.events, 2);
   assert.equal(r.idle.byKind.main.events, 1);
   assert.equal(r.idle.byKind.subagent.events, 1);
-  const expected = 150000 * (p.write1h - p.read) + 60000 * (p.write5m - p.read);
+  // Only what was already in each conversation: 142,003 of the 150,000 and 50,003 of the 60,000.
+  const expected = 142003 * (p.write1h - p.read) + 50003 * (p.write5m - p.read);
   assert.ok(Math.abs(r.idle.tax - expected) < 1e-9, `${r.idle.tax} vs ${expected}`);
-  assert.equal(r.idle.writeTokens, 210000);
+  assert.equal(r.idle.writeTokens, 192006);
 });
 
 test('policies: hindsight is the floor, hybrid beats doing nothing here', () => {
@@ -90,10 +91,174 @@ test('small writes after a gap are not counted as cold returns', () => {
   assert.equal(analyze([s]).idle.events, 0);
 });
 
-test('unknown models fall back by family', () => {
-  assert.equal(priceFor('claude-opus-9').model, 'claude-opus-5-5');
-  assert.equal(priceFor('claude-sonnet-4-5-20250929').model, 'claude-sonnet-4-5');
-  assert.equal(priceFor('claude-opus-4-1').exact, true);
+test('new content after a break is not idle tax, on Claude as on Codex', () => {
+  // 100k in the conversation, then back after 2 hours with a 60k file: only the 100k was redone.
+  const s = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 99997 }), line({ t: min(120), id: 'b', w1h: 160000 })].join('\n'),
+  );
+  const r = analyze([s]);
+  const p = priceFor('claude-opus-5-5');
+  assert.equal(r.idle.writeTokens, 100000);
+  assert.ok(Math.abs(r.idle.tax - 100000 * (p.write1h - p.read)) < 1e-9);
+  assert.equal(r.idle.buckets.reduce((a, b) => a + b.tokens, 0), 100000);
+  assert.equal(r.projects[0].tokens, 100000);
+
+  // A short conversation that comes back with a huge paste re-caches too little to count.
+  const paste = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 5000 }), line({ t: min(120), id: 'b', w1h: 160000 })].join('\n'),
+  );
+  assert.equal(analyze([paste]).idle.events, 0);
+});
+
+test('every strategy still pays for the new content', () => {
+  const s = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 99997 }), line({ t: min(120), id: 'b', w1h: 160000 })].join('\n'),
+  );
+  const r = analyze([s], { hybridCandidates: [240] });
+  const p = priceFor('claude-opus-5-5');
+  const fresh = 60000 * p.write1h;
+  for (const x of r.policies) assert.ok(x.cost >= fresh - 1e-9, `${x.key} forgot the new content`);
+  // Kept warm: two pings of the 100k that existed during the break, a cheap read of it, and the new content.
+  const warm = 2 * 100000 * p.read + 100000 * p.read + fresh;
+  assert.ok(Math.abs(r.policies.find((x) => x.key === 'keepwarm').cost - warm) < 1e-9);
+});
+
+test('prices match the published list, cache reads included', () => {
+  const perM = (model, prompt) => {
+    const p = priceFor(model, prompt);
+    return [p.input, p.write5m, p.write1h, p.read, p.output].map((x) => Number((x * 1e6).toFixed(4)));
+  };
+  assert.deepEqual(perM('claude-fable-5-2'), [8, 10, 16, 0.2, 40]);
+  assert.deepEqual(perM('claude-opus-5-6'), [4, 5, 8, 0.2, 20]);
+  assert.deepEqual(perM('claude-opus-5'), [5, 6.25, 10, 0.5, 25]);
+  assert.deepEqual(perM('claude-sonnet-5-6'), [2, 2.5, 4, 0.1, 10]);
+  assert.deepEqual(perM('claude-sonnet-5-5'), [2, 2.5, 4, 0.1, 10]);
+  assert.deepEqual(perM('claude-haiku-5-5', 100000), [0.1, 0.125, 0.2, 0.01, 0.5]);
+  assert.deepEqual(perM('claude-haiku-5-5', 100001), [0.5, 0.625, 1, 0.05, 2.5]);
+});
+
+test('a new version never borrows an older price', () => {
+  for (const m of ['claude-opus-5-7', 'claude-opus-6', 'claude-opus-9', 'claude-opus-4-1-turbo', 'claude-opus-5-6-v2', 'claude-opus-5-6-latest', 'someone/claude-opus-5-6', 'claude-fable-5-3', 'gpt-5.6-sol', '', undefined, 'constructor'])
+    assert.equal(priceFor(m), null, String(m));
+  for (const m of ['gpt-6.4-astra', 'gpt-6.3-astra-law', 'gpt-6.3-astra-v2', 'gpt-5.4-ultra', 'claude-opus-5-6', 'toString']) assert.equal(priceForOpenAI(m), null, m);
+});
+
+test('made-up dates and versions are not a known model', () => {
+  for (const name of ['claude-opus-5-6-20269999', 'claude-opus-5-6@20260231', 'claude-opus-5-6-20260001', 'us.anthropic.claude-opus-4-6-v7', 'anthropic.claude-opus-4-6-v1:9']) assert.equal(priceFor(name), null, name);
+  for (const name of ['gpt-6.3-astra-2026-99-99', 'gpt-6.3-astra-2026-02-31', 'gpt-6.3-astra-1999-01-01']) assert.equal(priceForOpenAI(name), null, name);
+});
+
+test('the same model is recognised under the names other tools give it', () => {
+  for (const m of ['claude-opus-4-5', 'claude-opus-4-5-20251101', 'claude-opus-4-5@20251101', 'us.anthropic.claude-opus-4-5-20251101-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-5-20251101-v1:0', 'anthropic.claude-opus-4-5', 'anthropic/claude-opus-4-5', 'claude-opus-4-5[1m]'])
+    assert.equal(priceFor(m)?.model, 'claude-opus-4-5', m);
+  assert.equal(priceFor('claude-opus-4-20250514').model, 'claude-opus-4');
+  assert.equal(priceFor('claude-3-5-haiku-latest').model, 'claude-3-5-haiku');
+  assert.equal(priceForOpenAI('gpt-5.4-2026-03-05').model, 'gpt-5.4');
+});
+
+test('calls on a model without a known price are left out and named', () => {
+  const known = parseTranscript(MAIN, '/x/m.jsonl');
+  const unknown = parseTranscript(
+    [line({ t: min(0), id: 'n1', model: 'claude-opus-9', w1h: 100000 }), line({ t: min(200), id: 'n2', model: 'claude-opus-9', w1h: 100000 })].join('\n'),
+    '/x/n.jsonl',
+  );
+  const alone = analyze([known]);
+  const both = analyze([known, unknown]);
+  assert.deepEqual(both.totals.unknownModels, ['claude-opus-9']);
+  assert.equal(both.totals.unpricedCalls, 2);
+  assert.equal(both.totals.calls, alone.totals.calls);
+  assert.equal(both.totals.cacheSpend, alone.totals.cacheSpend);
+  assert.deepEqual(both.idle, alone.idle);
+  assert.deepEqual(both.policies, alone.policies);
+  assert.equal(both.totals.streams, alone.totals.streams);
+
+  // An unpriced call can't put a cost on the priced one after it.
+  const switched = parseTranscript(
+    [line({ t: min(0), id: 's1', model: 'claude-opus-9', w1h: 100000 }), line({ t: min(120), id: 's2', w1h: 100000 })].join('\n'),
+  );
+  assert.equal(analyze([switched]).idle.events, 0);
+
+  const dir = mkdtempSync(join(tmpdir(), 'ww-'));
+  mkdirSync(join(dir, 'p'));
+  writeFileSync(join(dir, 'p', 'a.jsonl'), line({ t: min(0), id: 'n1', model: 'claude-opus-9', w1h: 100000 }));
+  const bin = fileURLToPath(new URL('../bin/warm-window.js', import.meta.url));
+  const text = execFileSync(process.execPath, [bin, 'scan', '--dir', dir], { env: { ...process.env, NO_COLOR: '1' } }).toString();
+  assert.match(text, /Unknown price: claude-opus-9/);
+  assert.match(text, /No calls it can price/);
+  assert.doesNotMatch(text, /None of your long conversations went cold|NaN|Infinity/);
+  const receipt = execFileSync(process.execPath, [bin, 'scan', '--dir', dir, '--receipt']).toString();
+  assert.match(receipt, /no known price for claude-opus-9/);
+});
+
+test('a call on an unknown model hides neither the break around it nor the end of the session', () => {
+  const at = (t, id, model, w1h, read = 0) => line({ t: min(t), id, model, w1h, read });
+  const opus = 'claude-opus-5-6';
+  // Break, one call on a model without a price, then back on Opus: its cache died during that break.
+  const back = analyze([parseTranscript([at(0, 'a', opus, 100000), at(120, 'b', 'claude-opus-9', 100000), at(121, 'c', opus, 100000)].join('\n'))]);
+  assert.equal(back.idle.events, 1);
+  assert.equal(back.policies[0].cost, 100000 * priceFor(opus).write1h);
+  // Two hours of steady work on the other model is not a break.
+  const busy = Array.from({ length: 60 }, (_, i) => at(2 + i * 2, `x${i}`, 'claude-opus-9', 1000));
+  assert.equal(analyze([parseTranscript([at(0, 'a', opus, 100000), ...busy, at(122, 'c', opus, 100000)].join('\n'))]).idle.events, 0);
+  // A session that ends on the unknown model still costs something to compact.
+  const other = parseTranscript(at(3000, 'z', opus, 1000), '/x/other.jsonl');
+  const ended = analyze([parseTranscript([at(0, 'a', opus, 100000), at(1, 'b', 'claude-opus-9', 1000)].join('\n'), '/x/m.jsonl'), other]);
+  assert.ok(ended.policies.find((x) => x.key === 'compact').endSpend > 0);
+});
+
+test('switching models after a break is not idle tax: the new model has its own cache', () => {
+  const r = analyze([
+    parseTranscript([line({ t: min(0), id: 'a', model: 'claude-opus-5-6', w1h: 80000 }), line({ t: min(120), id: 'b', model: 'claude-haiku-5-5', w1h: 80000 })].join('\n')),
+  ]);
+  assert.equal(r.idle.events, 0);
+  assert.equal(r.gapsConsidered, 0);
+});
+
+test('a cache keeps ageing while you use another model', () => {
+  const at = (t, id, model, use) => line({ t: min(t), id, model, ...use });
+  const opus = 'claude-opus-5-6';
+  // Silent for 35 minutes twice, but Opus itself was last used 70 minutes ago: a 1-hour cache would be gone too.
+  const r = analyze([
+    parseTranscript([at(0, 'a', opus, { w5m: 100000 }), at(35, 'b', 'claude-haiku-5-5', { w1h: 100000 }), at(70, 'c', opus, { w5m: 100000 })].join('\n')),
+  ]);
+  assert.equal(r.idle.events, 1);
+  assert.equal(r.idle.buckets.find((b) => b.label === '15-60 min').events, 1);
+  const p = priceFor(opus);
+  const extra = 100000 * (p.write1h - p.write5m);
+  assert.ok(Math.abs(r.policies.find((x) => x.key === 'ttl1h').saved + 2 * extra) < 1e-9);
+});
+
+test('what counts as a cold return does not change what a compaction costs', () => {
+  const back = parseTranscript([line({ t: min(0), id: 'a', w1h: 100000 }), line({ t: min(120), id: 'b', w1h: 100000 })].join('\n'));
+  const cost = (minWrite) => {
+    const x = analyze([back], { minWrite }).policies.find((pl) => pl.key === 'compact');
+    return x.cost - x.endSpend;
+  };
+  assert.equal(cost(120000), cost(20000));
+});
+
+test('a cache is as old as its own last call, even if the session went on with an unknown model', () => {
+  const s = parseTranscript([line({ t: min(0), id: 'a', w1h: 100000 }), line({ t: min(70), id: 'b', model: 'claude-opus-9', w1h: 1000 })].join('\n'), '/x/m.jsonl');
+  const other = parseTranscript(line({ t: min(75), id: 'z', w1h: 1000 }), '/x/other.jsonl');
+  assert.ok(analyze([s, other]).policies.find((x) => x.key === 'compact').endSpend > 0);
+});
+
+test('the last ping keeps a cache warm for one more lifetime', () => {
+  const back = (t) => parseTranscript([line({ t: min(0), id: 'a', w1h: 100000 }), line({ t: min(t), id: 'b', w1h: 100000 })].join('\n'));
+  const keep = (t) => analyze([back(t)], { hybridCandidates: [60] }).policies.find((x) => x.key === 'keepwarm');
+  assert.ok(keep(114).saved > 0); // pinged at 55 minutes, so warm until 115
+  assert.ok(keep(116).saved < 0);
+});
+
+test('a compacted return is priced as the short prompt it became', () => {
+  const haiku = 'claude-haiku-5-5';
+  // 95k before the break and about 10k new on return: over the 100k step. Compacted it is 47k, under it.
+  const r = analyze([parseTranscript([line({ t: min(0), id: 'a', model: haiku, w1h: 95000 }), line({ t: min(120), id: 'b', model: haiku, w1h: 105000 })].join('\n'))]);
+  const low = priceFor(haiku, 47000);
+  const before = 95003; // with its 3 uncached tokens
+  const compact = r.policies.find((x) => x.key === 'compact');
+  const expected = before * low.read + 10000 * low.output + (37000 + 105000 - before) * low.write1h;
+  assert.ok(Math.abs(compact.cost - compact.endSpend - expected) < 1e-9, `${compact.cost - compact.endSpend} vs ${expected}`);
 });
 
 test('CLI scan works end to end on a folder', () => {
@@ -210,8 +375,46 @@ test('finished subagents are not kept warm', () => {
 test('compact and keep-warm leave subagents alone, a longer TTL does not', () => {
   const r = analyze([parseTranscript(SUB, '/x/s.jsonl')]);
   const by = Object.fromEntries(r.policies.map((p) => [p.key, p]));
-  for (const k of ['compact', 'keepwarm', 'hybrid', 'oracle']) assert.equal(by[k].saved, 0);
+  for (const k of ['compact', 'keepwarm', 'hybrid']) assert.equal(by[k].saved, 0);
   assert.ok(by.ttl1h.saved > 0); // a 10-minute wait survives a 1-hour cache
+  assert.ok(by.oracle.saved >= by.ttl1h.saved - 1e-12); // so hindsight would have picked it too
+});
+
+test('hindsight is never beaten, and no total is ever NaN, over many made-up histories', () => {
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = (xs) => xs[Math.floor(next() * xs.length)];
+  const models = ['claude-opus-5-6', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-9'];
+  for (let round = 0; round < 1500; round++) {
+    const streams = Array.from({ length: 1 + Math.floor(next() * 3) }, (_, k) => {
+      let t = min(next() * 600);
+      let ctx = 0;
+      const calls = Array.from({ length: 1 + Math.floor(next() * 6) }, () => {
+        t += pick([1, 4.2, 10, 18, 50, 70, 114, 300, 2000]) * 60000;
+        const read = pick([0, 0, ctx, Math.floor(ctx / 3)]);
+        const w1h = pick([0, 0, 30000, 120000]);
+        const w5m = pick([0, 5000, 60000, 150000]);
+        ctx = read + w1h + w5m + 3;
+        return { t, model: pick(models), read, w1h, w5m, write: w1h + w5m, input: 3, output: 100, sidechain: false };
+      });
+      return { file: `/x/${k}`, project: '/p', kind: pick(['main', 'subagent']), calls };
+    });
+    const r = analyze(streams, { minWrite: pick([0, 2000, 20000]) });
+    const oracle = r.policies.find((x) => x.key === 'oracle').cost;
+    for (const x of r.policies) {
+      assert.ok(Number.isFinite(x.cost), `${x.key} is ${x.cost}`);
+      assert.ok(oracle <= x.cost + 1e-9, `round ${round}: hindsight ${oracle} costs more than ${x.key} ${x.cost}`);
+    }
+    assert.ok(Number.isFinite(r.idle.tax) && r.idle.tax >= 0);
+  }
+});
+
+test('with mixed cache lengths, the old conversation is the 1-hour part', () => {
+  const s = parseTranscript(
+    [line({ t: min(0), id: 'a', w1h: 99997 }), line({ t: min(120), id: 'b', w1h: 100000, w5m: 60000 })].join('\n'),
+  );
+  const p = priceFor('claude-opus-5-5');
+  assert.ok(Math.abs(analyze([s]).idle.tax - 100000 * (p.write1h - p.read)) < 1e-9);
 });
 
 // ---- Codex
@@ -271,10 +474,23 @@ test('codex: subagent threads are detected', () => {
 test('codex: unknown models are reported, never guessed', () => {
   assert.equal(priceForOpenAI('llama-99'), null);
   assert.equal(priceForOpenAI('gpt-5.4-mini').model, 'gpt-5.4-mini');
-  assert.equal(priceForOpenAI('gpt-5.1-codex').model, 'gpt-5.1');
+  assert.equal(priceForOpenAI('gpt-5.1-codex').model, 'gpt-5.1-codex');
+  assert.equal(priceForOpenAI('gpt-5.1-codex-mini').input * 1e6, 0.25); // not the full-size price
   const r = analyzeCodex([codexLines(ctx('llama-99'), rec(0, 'a', 100, 0))]);
   assert.deepEqual(r.totals.unknownModels, ['llama-99']);
+  assert.equal(r.totals.calls, 0);
+  assert.equal(r.totals.hitRate, 0);
+  // An unpriced call can't put a cost on the priced one after it.
+  const switched = codexLines(ctx('llama-99'), rec(0, 'a', 100000, 90000), ctx('gpt-6-astra'), rec(40, 'b', 100000, 0));
+  assert.equal(analyzeCodex([switched]).idle.events, 0);
   assert.equal(r.totals.spend, 0);
+});
+
+test('codex: an unknown model in between hides no break, and a switch is not one', () => {
+  const call = (t, model, input, read) => ({ t: min(t), model, input, read, uncached: input - read, write: 0, output: 10 });
+  const run = (...calls) => analyzeCodex([{ kind: 'main', project: '/p', calls }]).idle.events;
+  assert.equal(run(call(0, 'gpt-5.4', 90000, 0), call(120, 'llama-99', 90000, 0), call(121, 'gpt-5.4', 90000, 0)), 1);
+  assert.equal(run(call(0, 'gpt-5.4', 90000, 0), call(120, 'gpt-5.5', 90000, 0)), 0);
 });
 
 test('codex: the file reader skips message text and handles huge lines', () => {
